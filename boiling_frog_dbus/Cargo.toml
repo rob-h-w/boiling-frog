@@ -4,9 +4,9 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
-log = "0.4.17"
-thiserror = "1.0.39"
-zbus = "3.11.0"
+log = "0.4.34"
+thiserror = "2.0.21"
+zbus = "6.0.0"
 
 [lib]
 name = "boiling_frog_dbus"

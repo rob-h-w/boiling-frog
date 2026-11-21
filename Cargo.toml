@@ -3,6 +3,7 @@ members = [
     "boiling_frog",
     "boiling_frog_dbus"
 ]
+resolver = "2"
 
 [workspace.package]
 version = "1.0.1"

@@ -3,14 +3,14 @@ use crate::error::{BadPropertyTypeError, MissingPropertyError};
 use crate::GenericError;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use zbus::zvariant::{OwnedValue, Str};
+use zbus::{OwnedVariant, Str};
 
 macro_rules! thing_from {
     ($t:ident, $value:expr) => {{
         $value
             .ok_or(MissingPropertyError {})?
             .downcast_ref::<$t>()
-            .ok_or(BadPropertyTypeError {})
+            .map_err(|_| BadPropertyTypeError {})
     }};
 }
 
@@ -31,7 +31,7 @@ impl Display for MetricValue {
 impl MetricValue {
     pub(crate) fn value_from(
         dbus_info: &DbusInfo,
-        map: &HashMap<String, OwnedValue>,
+        map: &HashMap<String, OwnedVariant>,
     ) -> Result<MetricValue, GenericError> {
         let label = thing_from!(Str, map.get("Label"))?.to_string();
         let units = thing_from!(Str, map.get("Units"))?.to_string();
