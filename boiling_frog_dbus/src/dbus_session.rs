@@ -1,12 +1,5 @@
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
-
-use log::error;
-use zbus::blocking::fdo::ObjectManagerProxy;
-use zbus::blocking::Connection;
-use zbus::names::OwnedInterfaceName;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str};
 
 use crate::config::{ACTIVE_SENSORS_PATH, INDICATOR_SENSORS_SERVICE};
 use crate::dbus_info::DbusInfo;
@@ -14,6 +7,11 @@ use crate::metric::Metric;
 use crate::mutex_helpers::lock;
 use crate::simple_types::{Fan, Temp};
 use crate::sorted_property_observer::builder;
+use log::error;
+use zbus::block_on;
+use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
+use zbus::Connection;
+use zbus::Str;
 
 #[derive(Debug)]
 pub(crate) struct DbusSession {
@@ -48,15 +46,18 @@ impl DbusSession {
     pub(crate) fn run(
         session_ref: &Arc<Mutex<DbusSession>>,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let connection = Connection::session().map_err(|e| {
+        let connection = block_on(Connection::session()).map_err(|e| {
             error!("zbus signal: {e}");
             e
         })?;
-        let object_manager_proxy: ObjectManagerProxy = ObjectManagerProxy::builder(&connection)
-            .destination(INDICATOR_SENSORS_SERVICE)?
-            .path(ACTIVE_SENSORS_PATH)?
-            .build()?;
-        let managed_objects = object_manager_proxy.get_managed_objects()?;
+        let object_manager_proxy: ObjectManagerProxy = block_on(
+            ObjectManagerProxy::builder(&connection)
+                .destination(INDICATOR_SENSORS_SERVICE)
+                .path(ACTIVE_SENSORS_PATH)
+                .interface("org.freedesktop.DBus")
+                .build(),
+        )?;
+        let managed_objects = block_on(object_manager_proxy.get_managed_objects())?;
         log_out(&managed_objects);
         let (fan_objects, temp_objects) = parse_objects(&managed_objects);
 
@@ -94,9 +95,7 @@ impl DbusSession {
     }
 }
 
-fn parse_objects(
-    objects: &HashMap<OwnedObjectPath, HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>>,
-) -> (Vec<Metric>, Vec<Metric>) {
+fn parse_objects(objects: &ManagedObjects) -> (Vec<Metric>, Vec<Metric>) {
     let mut fans = Vec::new();
     let mut temps = Vec::new();
     for (path, owned_object_path_map) in objects {
@@ -117,9 +116,7 @@ fn parse_objects(
     (fans, temps)
 }
 
-fn log_out(
-    objects: &HashMap<OwnedObjectPath, HashMap<OwnedInterfaceName, HashMap<String, OwnedValue>>>,
-) {
+fn log_out(objects: &ManagedObjects) {
     for (path, path_map) in objects.iter() {
         for (iname, map) in path_map.iter() {
             let dbus_info = DbusInfo::new(iname, path);
@@ -129,7 +126,7 @@ fn log_out(
                 println!("could not handle {}", dbus_info);
 
                 for (value_name, owned_value) in map.iter() {
-                    if let Some(value) = &owned_value.downcast_ref::<Str>() {
+                    if let Ok(value) = &owned_value.downcast_ref::<Str>() {
                         println!(
                             "path = {}, interface name = {}, value_name = {}, \
                     owned_value = {}",

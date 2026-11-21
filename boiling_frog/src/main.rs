@@ -18,8 +18,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use glib::ControlFlow::Continue;
 use glib::source::timeout_add_local;
+use glib::ControlFlow::Continue;
 use gtk::prelude::*;
 use gtk::Orientation::{Horizontal, Vertical};
 use gtk::{Application, ApplicationWindow, Box, Frame, Label, Orientation, Widget};
@@ -92,7 +92,7 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
 
     // https://docs.gtk.org/gtk4/visual_index.html
     let temperature_grid = set_margins!(Box::builder(), MARGIN)
-        .orientation(Orientation::Vertical)
+        .orientation(Vertical)
         .build();
 
     temperature_grid.append(&temperature_title_label);

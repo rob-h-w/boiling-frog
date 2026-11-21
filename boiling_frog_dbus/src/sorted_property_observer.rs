@@ -2,16 +2,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread::spawn;
 
-use log::error;
-use zbus::blocking::fdo::PropertiesProxy;
-use zbus::blocking::{Connection, PropertyIterator};
-use zbus::names::InterfaceName;
-use zbus::CacheProperties;
-
 use crate::config::INDICATOR_SENSORS_SERVICE;
 use crate::metric::Metric;
 use crate::mutex_helpers::lock;
 use crate::GenericError;
+use log::error;
+use zbus::export::ordered_stream::OrderedStreamExt;
+use zbus::fdo::PropertiesProxy;
+use zbus::names::InterfaceName;
+use zbus::proxy::CacheProperties;
+use zbus::Variant::F64;
+use zbus::{block_on, Connection};
 
 type Callback = Arc<
     Mutex<Box<dyn Fn(String, f64, String) -> Result<(), GenericError> + Send + Sync + 'static>>,
@@ -95,26 +96,28 @@ fn make_property<'a, 'b: 'a>(
 ) -> Result<PropertiesProxy<'a>, GenericError> {
     let value = metric.get_value();
     let path = &value.dbus_info.path;
-    Ok(PropertiesProxy::builder(&connection)
-        .cache_properties(CacheProperties::Lazily)
-        .destination(INDICATOR_SENSORS_SERVICE)?
-        .path(path.as_str())?
-        .interface(InterfaceName::try_from(
-            (&value).dbus_info.interface_name.as_str(),
-        )?)?
-        .build()?)
+    Ok(block_on(
+        PropertiesProxy::builder(&connection)
+            .cache_properties(CacheProperties::Lazily)
+            .destination(INDICATOR_SENSORS_SERVICE)
+            .path(path.clone())
+            .interface(InterfaceName::try_from(
+                value.dbus_info.interface_name.as_str(),
+            )?)
+            .build(),
+    )?)
 }
 
 fn run(metric: &Metric, state: Arc<Mutex<State>>) -> Result<(), GenericError> {
     {
-        let connection = Connection::session().map_err(|e| {
+        let connection = block_on(Connection::session()).map_err(|e| {
             error!("zbus signal: {e}");
             e
         })?;
 
         let value = metric.get_value().clone();
         let property = make_property(&connection, metric)?;
-        let mut changed_signal: PropertyIterator<f64> = property.receive_property_changed("Value");
+        let mut properties_changed_stream = block_on(property.receive_properties_changed())?;
         println!(
             "listening for {} = {}{}",
             value.label.clone(),
@@ -130,22 +133,26 @@ fn run(metric: &Metric, state: Arc<Mutex<State>>) -> Result<(), GenericError> {
             },
         )?;
         loop {
-            let change = changed_signal.next().unwrap();
-            println!(
-                "{} changed to {}{}",
-                value.label,
-                change.get()?,
-                value.units
-            );
+            let change = block_on(properties_changed_stream.next());
+            if let Some(change) = change {
+                if let Some(variant) = change.args()?.changed_properties.get("Value") {
+                    println!("{} changed to {}{}", value.label, variant, value.units);
 
-            update(
-                &state,
-                PropertyValue {
-                    name: value.label.clone(),
-                    units: value.units.clone(),
-                    value: change.get()?,
-                },
-            )?;
+                    match variant {
+                        F64(float) => {
+                            update(
+                                &state,
+                                PropertyValue {
+                                    name: value.label.clone(),
+                                    units: value.units.clone(),
+                                    value: float.clone(),
+                                },
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 }

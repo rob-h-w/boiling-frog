@@ -1,6 +1,6 @@
 use std::fmt::{Display, Formatter};
 use zbus::names::OwnedInterfaceName;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 #[derive(Clone, Debug)]
 pub(crate) struct DbusInfo {

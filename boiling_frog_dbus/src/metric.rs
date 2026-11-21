@@ -1,9 +1,8 @@
-use std::collections::HashMap;
-use std::fmt::{Display, Formatter};
-
 use crate::dbus_info::DbusInfo;
 use crate::error::UnknownMetricUnitsError;
-use zbus::zvariant::OwnedValue;
+use std::collections::HashMap;
+use std::fmt::{Display, Formatter};
+use zbus::OwnedVariant;
 
 use crate::metric_value::MetricValue;
 use crate::GenericError;
@@ -34,14 +33,14 @@ impl Display for Metric {
 impl Metric {
     pub(crate) fn try_metric(
         dbus_info: &DbusInfo,
-        map: &HashMap<String, OwnedValue>,
+        map: &HashMap<String, OwnedVariant>,
     ) -> Option<Metric> {
         return Metric::metric_from(dbus_info, map).ok();
     }
 
     pub(crate) fn metric_from(
         dbus_info: &DbusInfo,
-        map: &HashMap<String, OwnedValue>,
+        map: &HashMap<String, OwnedVariant>,
     ) -> Result<Metric, GenericError> {
         let value = MetricValue::value_from(dbus_info, map)?;
         match (&value.units).trim() {
