@@ -1,9 +1,9 @@
 ## Building
 
 Boiling Frog is a simple Gnome UI in GTK4 to display the maximum temperature and fan speed for a
-laptop/desktop. It relies
-on [Alex Murray's Indicator Sensors](https://github.com/alexmurray/indicator-sensors) to retrieve
-the data it displays.
+laptop/desktop. Temperatures are read directly via the
+[`sysinfo`](https://docs.rs/sysinfo/latest/sysinfo/) crate; fan speeds are read from the OS
+(`/sys/class/hwmon` on Linux — fan monitoring is not supported on other platforms yet).
 
 The app is built purely using Rust code & the Rust toolchain. Installation and other utillities
 are handled by a `Makefile`.

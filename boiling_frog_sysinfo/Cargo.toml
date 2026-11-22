@@ -1,12 +1,12 @@
 [package]
-name = "boiling_frog_dbus"
+name = "boiling_frog_sysinfo"
 version.workspace = true
 edition = "2021"
 
 [dependencies]
 log = "0.4.34"
+sysinfo = "0.40.4"
 thiserror = "2.0.21"
-zbus = "6.0.0"
 
 [lib]
-name = "boiling_frog_dbus"
+name = "boiling_frog_sysinfo"

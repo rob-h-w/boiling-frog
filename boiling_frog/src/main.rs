@@ -18,16 +18,15 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use glib::source::timeout_add_local;
-use glib::ControlFlow::Continue;
+use futures::StreamExt;
 use gtk::prelude::*;
 use gtk::Orientation::{Horizontal, Vertical};
 use gtk::{Application, ApplicationWindow, Box, Frame, Label, Orientation, Widget};
 
-use boiling_frog_dbus::dbus_engine::DbusEngine;
-use boiling_frog_dbus::GenericError;
+use boiling_frog_sysinfo::engine::Engine;
+use boiling_frog_sysinfo::GenericError;
 
-use crate::config::{MARGIN, UPDATE_RATE};
+use crate::config::MARGIN;
 
 mod config;
 mod ui_format;
@@ -51,34 +50,37 @@ fn build_ui(app: &Application) {
     match build_happy_path_ui(app) {
         Ok(window) => window.present(),
         Err(e) => {
-            println!("{}", e.to_string());
-            build_error_path_ui(app).present()
+            println!("{}", e);
+            build_error_path_ui(app, &e.to_string()).present()
         }
     }
 }
 
-fn build_error_path_ui(app: &Application) -> ApplicationWindow {
+fn build_error_path_ui(app: &Application, message: &str) -> ApplicationWindow {
     let grid = set_margins!(Box::builder(), MARGIN)
         .orientation(Orientation::Vertical)
         .build();
     let label = set_margins!(Label::builder(), MARGIN)
-        .label("Could not receive device thermal data. Is Hardware Sensors Indicator installed?")
-        .selectable(true)
-        .build();
-    let link = set_margins!(Label::builder(), MARGIN)
-        .use_markup(true)
-        .label("<a href=\"https://github.com/alexmurray/indicator-sensors\">Hardware Sensors Indicator</a>")
+        .label(format!("Could not read sensor data: {message}"))
         .selectable(true)
         .build();
 
     grid.append(&label);
-    grid.append(&link);
 
     make_window(app, &grid)
 }
 
 fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericError> {
-    let engine = DbusEngine::new()?;
+    let engine = Engine::new()?;
+
+    // The engine polls sensors on a background thread and fires `on_update`
+    // there. GTK is not thread-safe, so the callback only sends a message over
+    // a channel; the receiver (attached to the main context) does the actual
+    // label updates on the main thread.
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<()>();
+    engine.set_on_update(std::sync::Arc::new(move || {
+        let _ = sender.unbounded_send(());
+    }));
 
     // Create Label
     let temperature_title_label = set_margins!(Label::builder(), MARGIN)
@@ -107,7 +109,7 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         .label("Highest Fan Speed")
         .build();
 
-    // https://docs.gtk.org/Pango/pango_markup.html
+    // https://docs.gtk.org/gtk4/Pango/pango_markup.html
     let fan_speed = set_margins!(Label::builder(), MARGIN)
         .use_markup(true)
         .label(make_value_units_string!(&engine.fan()))
@@ -135,11 +137,12 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
     let gtk_box = Box::builder().orientation(Vertical).build();
     gtk_box.append(&metrics_grid);
 
-    // Poll the engine because GTK is not thread-safe.
-    timeout_add_local(UPDATE_RATE, move || {
-        fan_speed.set_label(&make_value_units_string!(&engine.fan()));
-        temperature_value_label.set_label(&make_value_units_string!(&engine.temp()));
-        Continue
+    // Refresh the labels on the main thread whenever the engine has new data.
+    glib::MainContext::default().spawn_local(async move {
+        while receiver.next().await.is_some() {
+            fan_speed.set_label(&make_value_units_string!(&engine.fan()));
+            temperature_value_label.set_label(&make_value_units_string!(&engine.temp()));
+        }
     });
 
     Ok(make_window(app, &gtk_box))

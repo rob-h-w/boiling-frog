@@ -1,7 +1,7 @@
 [workspace]
 members = [
     "boiling_frog",
-    "boiling_frog_dbus"
+    "boiling_frog_sysinfo"
 ]
 resolver = "2"
 
