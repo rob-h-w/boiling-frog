@@ -36,10 +36,18 @@ mod value_cloud;
 
 const APP_ID: &str = "com.robwilliamson.boiling_frog";
 const TITLE: &str = "Boiling Frog";
+const EXPERIMENT_APP_ID: &str = "com.robwilliamson.boiling_frog.experiment";
 
 fn main() -> glib::ExitCode {
-    // Create a new application
-    let app = Application::builder().application_id(APP_ID).build();
+    let experiment_mode = std::env::var_os("BOILING_FROG_EXPERIMENT").is_some();
+    let application_id = if experiment_mode {
+        EXPERIMENT_APP_ID
+    } else {
+        APP_ID
+    };
+    let app = Application::builder()
+        .application_id(application_id)
+        .build();
 
     // Connect to "activate" signal of `app`
     app.connect_activate(build_ui);
@@ -170,7 +178,11 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         }
     });
 
-    Ok(make_window(app, &gtk_box))
+    let window = make_window(app, &gtk_box);
+    if experiment_mode {
+        window.set_title(Some("Boiling Frog - ValueCloud Experiment"));
+    }
+    Ok(window)
 }
 
 fn temperatures_to_cloud_values(readings: Vec<Temp>) -> Vec<CloudValue> {
