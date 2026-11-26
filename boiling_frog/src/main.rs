@@ -24,9 +24,11 @@ use gtk::Orientation::{Horizontal, Vertical};
 use gtk::{Application, ApplicationWindow, Box, Frame, Label, Orientation, Widget};
 
 use boiling_frog_sysinfo::engine::Engine;
+use boiling_frog_sysinfo::simple_types::{Fan, Temp};
 use boiling_frog_sysinfo::GenericError;
 
 use crate::config::MARGIN;
+use crate::value_cloud::{CloudValue, ValueCloud, CLOUD_HEIGHT, CLOUD_WIDTH};
 
 mod config;
 mod ui_format;
@@ -83,46 +85,49 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         let _ = sender.unbounded_send(());
     }));
 
-    // Create Label
+    // Create temperature cloud
     let temperature_title_label = set_margins!(Label::builder(), MARGIN)
-        .label("Maximum Temperature")
+        .label("Temperatures")
         .build();
 
-    let temperature_value_label = set_margins!(Label::builder(), MARGIN)
-        .use_markup(true)
-        .label(make_value_units_string!(&engine.temp()))
-        .build();
+    let temperature_cloud = ValueCloud::new();
+    temperature_cloud.set_values(
+        engine
+            .temps()
+            .map(temperatures_to_cloud_values)
+            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
+    );
 
-    // https://docs.gtk.org/gtk4/visual_index.html
     let temperature_grid = set_margins!(Box::builder(), MARGIN)
         .orientation(Vertical)
         .build();
 
     temperature_grid.append(&temperature_title_label);
-    temperature_grid.append(&temperature_value_label);
+    temperature_grid.append(temperature_cloud.area());
 
     let temperature_frame = set_margins!(Frame::builder(), MARGIN)
         .child(&temperature_grid)
         .build();
 
-    // Create Label
+    // Create fan cloud
     let fan_title = set_margins!(Label::builder(), MARGIN)
-        .label("Highest Fan Speed")
+        .label("Fan Speeds")
         .build();
 
-    // https://docs.gtk.org/gtk4/Pango/pango_markup.html
-    let fan_speed = set_margins!(Label::builder(), MARGIN)
-        .use_markup(true)
-        .label(make_value_units_string!(&engine.fan()))
-        .build();
+    let fan_cloud = ValueCloud::new();
+    fan_cloud.set_values(
+        engine
+            .fans()
+            .map(fans_to_cloud_values)
+            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
+    );
 
-    // https://docs.gtk.org/gtk4/visual_index.html
     let fan_grid = set_margins!(Box::builder(), MARGIN)
         .orientation(Vertical)
         .build();
 
     fan_grid.append(&fan_title);
-    fan_grid.append(&fan_speed);
+    fan_grid.append(fan_cloud.area());
 
     let fan_frame = set_margins!(Frame::builder(), MARGIN)
         .child(&fan_grid)
@@ -138,15 +143,55 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
     let gtk_box = Box::builder().orientation(Vertical).build();
     gtk_box.append(&metrics_grid);
 
-    // Refresh the labels on the main thread whenever the engine has new data.
+    // Refresh the clouds on the main thread whenever the engine has new data.
     glib::MainContext::default().spawn_local(async move {
         while receiver.next().await.is_some() {
-            fan_speed.set_label(&make_value_units_string!(&engine.fan()));
-            temperature_value_label.set_label(&make_value_units_string!(&engine.temp()));
+            fan_cloud.set_values(
+                engine
+                    .fans()
+                    .map(fans_to_cloud_values)
+                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
+            );
+            temperature_cloud.set_values(
+                engine
+                    .temps()
+                    .map(temperatures_to_cloud_values)
+                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
+            );
         }
     });
 
     Ok(make_window(app, &gtk_box))
+}
+
+fn temperatures_to_cloud_values(readings: Vec<Temp>) -> Vec<CloudValue> {
+    readings
+        .into_iter()
+        .map(|reading| CloudValue {
+            label: reading.label,
+            value: reading.value,
+            units: reading.units,
+        })
+        .collect()
+}
+
+fn fans_to_cloud_values(readings: Vec<Fan>) -> Vec<CloudValue> {
+    readings
+        .into_iter()
+        .map(|reading| CloudValue {
+            label: reading.label,
+            value: reading.value,
+            units: reading.units,
+        })
+        .collect()
+}
+
+fn error_to_cloud_value(message: &str) -> CloudValue {
+    CloudValue {
+        label: message.to_string(),
+        value: 0.0,
+        units: String::new(),
+    }
 }
 
 fn make_window(app: &Application, child: &impl IsA<Widget>) -> ApplicationWindow {
@@ -154,5 +199,8 @@ fn make_window(app: &Application, child: &impl IsA<Widget>) -> ApplicationWindow
         .application(app)
         .title(TITLE)
         .child(child)
+        .default_width(CLOUD_WIDTH * 2 + MARGIN * 2)
+        .default_height(CLOUD_HEIGHT + MARGIN * 4 + 24)
+        .resizable(false)
         .build()
 }

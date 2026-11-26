@@ -1,7 +1,7 @@
 ## Building
 
-Boiling Frog is a simple Gnome UI in GTK4 to display the maximum temperature and fan speed for a
-laptop/desktop. Temperatures are read directly via the
+Boiling Frog is a simple GNOME UI in GTK4 that displays the latest temperature and fan readings for
+a laptop or desktop in fixed-size value clouds. Temperatures are read directly via the
 [`sysinfo`](https://docs.rs/sysinfo/latest/sysinfo/) crate; fan speeds are read from the OS
 (`/sys/class/hwmon` on Linux — fan monitoring is not supported on other platforms yet).
 
