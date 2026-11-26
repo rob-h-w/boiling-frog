@@ -75,6 +75,7 @@ fn build_error_path_ui(app: &Application, message: &str) -> ApplicationWindow {
 
 fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericError> {
     let engine = Engine::new()?;
+    let experiment_mode = std::env::var_os("BOILING_FROG_EXPERIMENT").is_some();
 
     // The engine polls sensors on a background thread and fires `on_update`
     // there. GTK is not thread-safe, so the callback only sends a message over
@@ -91,12 +92,14 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         .build();
 
     let temperature_cloud = ValueCloud::new();
-    temperature_cloud.set_values(
+    temperature_cloud.set_values(if experiment_mode {
+        experimental_temperature_values()
+    } else {
         engine
             .temps()
             .map(temperatures_to_cloud_values)
-            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
-    );
+            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())])
+    });
 
     let temperature_grid = set_margins!(Box::builder(), MARGIN)
         .orientation(Vertical)
@@ -115,12 +118,14 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         .build();
 
     let fan_cloud = ValueCloud::new();
-    fan_cloud.set_values(
+    fan_cloud.set_values(if experiment_mode {
+        experimental_fan_values()
+    } else {
         engine
             .fans()
             .map(fans_to_cloud_values)
-            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
-    );
+            .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())])
+    });
 
     let fan_grid = set_margins!(Box::builder(), MARGIN)
         .orientation(Vertical)
@@ -146,18 +151,22 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
     // Refresh the clouds on the main thread whenever the engine has new data.
     glib::MainContext::default().spawn_local(async move {
         while receiver.next().await.is_some() {
-            fan_cloud.set_values(
+            fan_cloud.set_values(if experiment_mode {
+                experimental_fan_values()
+            } else {
                 engine
                     .fans()
                     .map(fans_to_cloud_values)
-                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
-            );
-            temperature_cloud.set_values(
+                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())])
+            });
+            temperature_cloud.set_values(if experiment_mode {
+                experimental_temperature_values()
+            } else {
                 engine
                     .temps()
                     .map(temperatures_to_cloud_values)
-                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())]),
-            );
+                    .unwrap_or_else(|error| vec![error_to_cloud_value(&error.to_string())])
+            });
         }
     });
 
@@ -184,6 +193,61 @@ fn fans_to_cloud_values(readings: Vec<Fan>) -> Vec<CloudValue> {
             units: reading.units,
         })
         .collect()
+}
+
+fn experimental_temperature_values() -> Vec<CloudValue> {
+    vec![
+        CloudValue {
+            label: "CPU package".to_string(),
+            value: 82.0,
+            units: "°C".to_string(),
+        },
+        CloudValue {
+            label: "CPU core 1".to_string(),
+            value: 74.0,
+            units: "°C".to_string(),
+        },
+        CloudValue {
+            label: "GPU hotspot".to_string(),
+            value: 68.0,
+            units: "°C".to_string(),
+        },
+        CloudValue {
+            label: "NVMe composite".to_string(),
+            value: 56.0,
+            units: "°C".to_string(),
+        },
+        CloudValue {
+            label: "Ambient".to_string(),
+            value: 31.0,
+            units: "°C".to_string(),
+        },
+    ]
+}
+
+fn experimental_fan_values() -> Vec<CloudValue> {
+    vec![
+        CloudValue {
+            label: "CPU fan".to_string(),
+            value: 3200.0,
+            units: "RPM".to_string(),
+        },
+        CloudValue {
+            label: "Case intake".to_string(),
+            value: 1800.0,
+            units: "RPM".to_string(),
+        },
+        CloudValue {
+            label: "Case exhaust".to_string(),
+            value: 1450.0,
+            units: "RPM".to_string(),
+        },
+        CloudValue {
+            label: "GPU fan".to_string(),
+            value: 980.0,
+            units: "RPM".to_string(),
+        },
+    ]
 }
 
 fn error_to_cloud_value(message: &str) -> CloudValue {
