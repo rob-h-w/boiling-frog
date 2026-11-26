@@ -30,6 +30,7 @@ use crate::config::MARGIN;
 
 mod config;
 mod ui_format;
+mod value_cloud;
 
 const APP_ID: &str = "com.robwilliamson.boiling_frog";
 const TITLE: &str = "Boiling Frog";
