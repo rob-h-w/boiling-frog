@@ -204,3 +204,44 @@ fn make_window(app: &Application, child: &impl IsA<Widget>) -> ApplicationWindow
         .resizable(false)
         .build()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(label: &str, value: f64) -> Temp {
+        Temp {
+            label: label.to_string(),
+            value,
+            units: "°C".to_string(),
+        }
+    }
+
+    fn fan(label: &str, value: f64) -> Fan {
+        Fan {
+            label: label.to_string(),
+            value,
+            units: "RPM".to_string(),
+        }
+    }
+
+    #[test]
+    fn temperature_conversion_keeps_every_reading_as_a_cloud_value() {
+        let readings = vec![temp("cpu", 40.0), temp("nvme", 55.0), temp("gpu", 70.0)];
+        let values = temperatures_to_cloud_values(readings);
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0].label, "cpu");
+        assert_eq!(values[1].value, 55.0);
+        assert_eq!(values[2].units, "°C");
+    }
+
+    #[test]
+    fn fan_conversion_keeps_every_reading_as_a_cloud_value() {
+        let readings = vec![fan("intake", 1200.0), fan("cpu", 2600.0)];
+        let values = fans_to_cloud_values(readings);
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].label, "intake");
+        assert_eq!(values[1].value, 2600.0);
+        assert_eq!(values[1].units, "RPM");
+    }
+}
