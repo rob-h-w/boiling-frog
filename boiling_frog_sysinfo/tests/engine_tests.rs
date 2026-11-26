@@ -88,6 +88,48 @@ fn picks_absolute_max_temperature_with_winning_label() {
 }
 
 #[test]
+fn exposes_all_latest_temperature_readings() {
+    let source = FakeSensorSource::new(vec![snapshot(
+        vec![
+            reading("acpitz temp1", 40.0),
+            reading("coretemp Package id 0", 55.5),
+            reading("nvme Composite", 48.0),
+        ],
+        vec![],
+    )]);
+    let engine = Engine::with_source(source, FAST);
+
+    assert!(
+        wait_until(|| engine.temps().is_ok(), TIMEOUT),
+        "engine should produce temperature readings"
+    );
+    let temps = engine.temps().unwrap();
+    assert_eq!(temps.len(), 3);
+    assert_eq!(temps[0].label, "acpitz temp1");
+    assert_eq!(temps[1].value, 55.5);
+    assert_eq!(temps[2].units, "°C");
+}
+
+#[test]
+fn exposes_all_latest_fan_readings() {
+    let source = FakeSensorSource::new(vec![snapshot(
+        vec![],
+        vec![reading("asus fan1", 1200.0), reading("asus fan2", 2600.0)],
+    )]);
+    let engine = Engine::with_source(source, FAST);
+
+    assert!(
+        wait_until(|| engine.fans().is_ok(), TIMEOUT),
+        "engine should produce fan readings"
+    );
+    let fans = engine.fans().unwrap();
+    assert_eq!(fans.len(), 2);
+    assert_eq!(fans[0].value, 1200.0);
+    assert_eq!(fans[1].label, "asus fan2");
+    assert_eq!(fans[1].units, "RPM");
+}
+
+#[test]
 fn picks_highest_fan_speed_in_rpm() {
     let source = FakeSensorSource::new(vec![snapshot(
         vec![],
@@ -160,6 +202,32 @@ fn cache_updates_as_new_polls_arrive() {
             TIMEOUT
         ),
         "engine should track the latest max temperature"
+    );
+}
+
+#[test]
+fn latest_snapshot_replaces_previous_sensor_lists() {
+    let source = FakeSensorSource::new(vec![
+        snapshot(
+            vec![reading("old temperature", 30.0)],
+            vec![reading("old fan", 1000.0)],
+        ),
+        snapshot(
+            vec![reading("new temperature", 61.0)],
+            vec![reading("new fan", 2200.0)],
+        ),
+    ]);
+    let engine = Engine::with_source(source, FAST);
+
+    assert!(
+        wait_until(
+            || matches!(engine.temps(), Ok(temps)
+                if temps.len() == 1 && temps[0].label == "new temperature")
+                && matches!(engine.fans(), Ok(fans)
+                    if fans.len() == 1 && fans[0].label == "new fan"),
+            TIMEOUT
+        ),
+        "engine should replace stale sensor lists"
     );
 }
 
