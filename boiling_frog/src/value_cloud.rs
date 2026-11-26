@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub const CLOUD_WIDTH: i32 = 360;
 pub const CLOUD_HEIGHT: i32 = 240;
 
@@ -23,6 +21,64 @@ pub struct PlacedTag {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+use gtk::cairo::{Context, FontSlant, FontWeight};
+use gtk::{prelude::*, DrawingArea};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub struct ValueCloud {
+    area: DrawingArea,
+    values: Rc<RefCell<Vec<CloudValue>>>,
+}
+
+impl ValueCloud {
+    pub fn new() -> ValueCloud {
+        let area = DrawingArea::builder()
+            .width_request(CLOUD_WIDTH)
+            .height_request(CLOUD_HEIGHT)
+            .content_width(CLOUD_WIDTH)
+            .content_height(CLOUD_HEIGHT)
+            .build();
+        let values = Rc::new(RefCell::new(Vec::new()));
+        let draw_values = values.clone();
+
+        area.set_draw_func(
+            move |_area: &DrawingArea, context: &Context, width: i32, height: i32| {
+                let values = draw_values.borrow();
+                let tags = layout_cloud(&values, width, height);
+                for tag in tags {
+                    context.set_source_rgb(0.18, 0.18, 0.18);
+                    context.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
+                    context.set_font_size(tag.font_size);
+                    let line_height = tag.font_size * 1.25;
+                    for (line_index, line) in tag.text.lines().enumerate() {
+                        let y = tag.y + line_height * (line_index as f64 + 0.82);
+                        context.move_to(tag.x, y);
+                        let _ = context.show_text(line);
+                    }
+                }
+            },
+        );
+
+        ValueCloud { area, values }
+    }
+
+    pub fn area(&self) -> &DrawingArea {
+        &self.area
+    }
+
+    pub fn set_values(&self, values: Vec<CloudValue>) {
+        *self.values.borrow_mut() = values;
+        self.area.queue_draw();
+    }
+}
+
+impl Default for ValueCloud {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn finite_values(values: &[CloudValue]) -> Option<(f64, f64)> {
@@ -63,9 +119,14 @@ fn tag_text(value: &CloudValue) -> String {
 }
 
 fn estimated_tag_size(text: &str, font_size: f64) -> (f64, f64) {
-    let width = (text.chars().count() as f64 * font_size * 0.58)
-        .min(CLOUD_WIDTH as f64 - PANEL_PADDING * 2.0);
-    (width, font_size * 1.25)
+    let line_count = text.lines().count().max(1) as f64;
+    let longest_line = text
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(1) as f64;
+    let width = (longest_line * font_size * 0.58).min(CLOUD_WIDTH as f64 - PANEL_PADDING * 2.0);
+    (width, font_size * 1.25 * line_count)
 }
 
 fn ellipsize(text: &str, font_size: f64) -> String {
@@ -82,6 +143,45 @@ fn ellipsize(text: &str, font_size: f64) -> String {
     let prefix_len = maximum_chars.saturating_sub(1);
     let prefix: String = text.chars().take(prefix_len).collect();
     format!("{prefix}...")
+}
+
+fn wrap_text(text: &str, font_size: f64) -> String {
+    let max_width = CLOUD_WIDTH as f64 - PANEL_PADDING * 2.0;
+    let maximum_chars = (max_width / (font_size * 0.58)).floor().max(8.0) as usize;
+    if text.chars().count() <= maximum_chars {
+        return text.to_string();
+    }
+
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current = word.to_string();
+        } else if current.chars().count() + word.chars().count() < maximum_chars {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(current);
+            current = word.to_string();
+        }
+
+        if lines.len() == 2 {
+            break;
+        }
+    }
+    if lines.len() < 3 && !current.is_empty() && lines.len() < 2 {
+        lines.push(current);
+    }
+
+    if lines.len() >= 2 {
+        let mut last = lines.pop().unwrap_or_default();
+        if last.chars().count() > maximum_chars.saturating_sub(3) {
+            last = ellipsize(&last, font_size);
+        }
+        lines.push(last);
+    }
+
+    lines.join("\n")
 }
 
 fn overlaps(candidate: &PlacedTag, placed: &[PlacedTag]) -> bool {
@@ -123,7 +223,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
         .iter()
         .zip(&font_sizes)
         .map(|(value, font_size)| {
-            let text = ellipsize(&tag_text(value), *font_size);
+            let text = wrap_text(&tag_text(value), *font_size);
             let (tag_width, tag_height) = estimated_tag_size(&text, *font_size);
             tag_width * tag_height
         })
@@ -140,11 +240,11 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     let mut placed = Vec::with_capacity(ordered.len());
     for (value, font_size) in ordered.iter().zip(font_sizes) {
-        let mut text = ellipsize(&tag_text(value), font_size);
+        let mut text = wrap_text(&tag_text(value), font_size);
         let (mut tag_width, mut tag_height) = estimated_tag_size(&text, font_size);
 
         if tag_width > width as f64 - 2.0 * PANEL_PADDING {
-            text = ellipsize(&tag_text(value), MIN_FONT_SIZE);
+            text = wrap_text(&tag_text(value), MIN_FONT_SIZE);
             (tag_width, tag_height) = estimated_tag_size(&text, MIN_FONT_SIZE);
         }
 
