@@ -9,8 +9,6 @@ mod error;
 mod fan_source;
 mod sysinfo_source;
 
-pub use error::{
-    FanUnsupportedError, NoSensorDataError, SensorReadError,
-};
+pub use error::{FanUnsupportedError, NoSensorDataError, SensorReadError};
 
 pub type GenericError = Box<dyn Error + Send + Sync>;

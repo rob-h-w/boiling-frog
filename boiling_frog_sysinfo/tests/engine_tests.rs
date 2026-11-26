@@ -68,7 +68,11 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 #[test]
 fn picks_absolute_max_temperature_with_winning_label() {
     let source = FakeSensorSource::new(vec![snapshot(
-        vec![reading("acpitz temp1", 40.0), reading("coretemp Package id 0", 55.5), reading("nvme Composite", 48.0)],
+        vec![
+            reading("acpitz temp1", 40.0),
+            reading("coretemp Package id 0", 55.5),
+            reading("nvme Composite", 48.0),
+        ],
         vec![],
     )]);
     let engine = Engine::with_source(source, FAST);
@@ -132,10 +136,7 @@ fn empty_sensor_list_is_a_user_facing_error() {
     let engine = Engine::with_source(source, FAST);
 
     assert!(
-        wait_until(
-            || engine.temp().is_err() && engine.fan().is_err(),
-            TIMEOUT
-        ),
+        wait_until(|| engine.temp().is_err() && engine.fan().is_err(), TIMEOUT),
         "engine should report missing data"
     );
     let temp_error = engine.temp().unwrap_err().to_string();
@@ -154,7 +155,10 @@ fn cache_updates_as_new_polls_arrive() {
     let engine = Engine::with_source(source, FAST);
 
     assert!(
-        wait_until(|| matches!(engine.temp(), Ok(t) if t.value == 61.0), TIMEOUT),
+        wait_until(
+            || matches!(engine.temp(), Ok(t) if t.value == 61.0),
+            TIMEOUT
+        ),
         "engine should track the latest max temperature"
     );
 }
