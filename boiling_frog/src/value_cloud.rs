@@ -7,7 +7,7 @@ const PANEL_PADDING: f64 = 12.0;
 const NAME_FONT_RATIO: f64 = 0.55;
 
 use gtk::cairo::{Context, FontSlant, FontWeight};
-use gtk::{prelude::*, DrawingArea};
+use gtk::{DrawingArea, prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,6 +24,7 @@ pub struct PlacedTag {
     pub name_text: String,
     pub value_text: String,
     pub name_font_size: f64,
+    pub name_line_count: usize,
     pub value_font_size: f64,
     pub perimeter_radius: f64,
     pub x: f64,
@@ -66,11 +67,16 @@ impl ValueCloud {
                     context.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
 
                     context.set_font_size(tag.name_font_size);
-                    context.move_to(tag.x, tag.y + tag.name_font_size);
-                    let _ = context.show_text(&tag.name_text);
+                    for (line_index, line) in tag.name_text.lines().enumerate() {
+                        context.move_to(
+                            tag.x,
+                            tag.y + tag.name_font_size * (line_index as f64 + 1.0),
+                        );
+                        let _ = context.show_text(line);
+                    }
 
                     context.set_font_size(tag.value_font_size);
-                    context.move_to(tag.x, tag.y + tag.height);
+                    context.move_to(tag.x, tag.y + tag.height - tag.value_font_size * 0.22);
                     let _ = context.show_text(&tag.value_text);
                 }
             },
@@ -128,38 +134,71 @@ fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> f64 {
     MIN_FONT_SIZE + compressed * (MAX_FONT_SIZE - MIN_FONT_SIZE)
 }
 
-fn ellipsize_name(name: &str, max_width: f64, font_size: f64) -> String {
-    let maximum_chars = (max_width / (font_size * 0.58)).floor().max(3.0) as usize;
+fn wrap_name(name: &str, max_width: f64, font_size: f64) -> String {
+    let maximum_chars = (max_width / (font_size * 0.58)).floor().max(1.0) as usize;
     if name.chars().count() <= maximum_chars {
         return name.to_string();
     }
-    if maximum_chars <= 3 {
-        return "...".to_string();
+
+    let mut lines = Vec::new();
+    let mut remaining: Vec<char> = name.chars().collect();
+    while !remaining.is_empty() {
+        let mut split_at = remaining.len().min(maximum_chars);
+        if split_at < remaining.len()
+            && remaining[split_at - 1].is_alphanumeric()
+            && remaining[split_at].is_alphanumeric()
+        {
+            while split_at > 1
+                && remaining[split_at - 1].is_alphanumeric()
+                && remaining[split_at - 1] != ' '
+            {
+                split_at -= 1;
+                if let Some(space) = remaining[..split_at].iter().rposition(|c| *c == ' ') {
+                    split_at = space;
+                    break;
+                }
+            }
+        }
+
+        let line: String = remaining.drain(..split_at).collect();
+        lines.push(line.trim().to_string());
+        if let Some(first) = remaining.first()
+            && first.is_whitespace()
+        {
+            remaining.remove(0);
+        }
     }
-    let prefix: String = name.chars().take(maximum_chars - 1).collect();
-    format!("{prefix}...")
+
+    lines.join("\n")
 }
 
 fn tag_geometry(
     value: &CloudValue,
     value_font: f64,
     width: i32,
-) -> (String, String, f64, f64, f64, f64) {
+) -> (String, String, f64, f64, f64, f64, usize) {
     let name_font = (value_font * NAME_FONT_RATIO).max(8.0);
     let value_text = format!("{:.0}{}", value.value, value.units);
     let max_text_width = width as f64 - 2.0 * PANEL_PADDING;
-    let name_width = (value.label.chars().count() as f64 * name_font * 0.58).min(max_text_width);
+    let name_text = wrap_name(&value.label, max_text_width, name_font);
+    let name_line_count = name_text.lines().count().max(1);
+    let name_width = name_text
+        .lines()
+        .map(|line| line.chars().count() as f64 * name_font * 0.58)
+        .fold(0.0_f64, f64::max)
+        .min(max_text_width);
     let value_width = (value_text.chars().count() as f64 * value_font * 0.58).min(max_text_width);
     let tag_width = name_width.max(value_width).max(name_font);
-    let tag_height = name_font * 1.25 + value_font * 1.25;
+    let tag_height = name_font * 1.25 * name_line_count as f64 + value_font * 1.25;
     let radius = (tag_width * tag_width / 4.0 + tag_height * tag_height / 4.0).sqrt() + 3.0;
     (
-        ellipsize_name(&value.label, tag_width, name_font),
+        name_text,
         value_text,
         name_font,
         tag_width,
         tag_height,
         radius,
+        name_line_count,
     )
 }
 
@@ -192,7 +231,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
         .iter()
         .zip(&value_fonts)
         .map(|(value, font)| {
-            let (_, _, _, _, _, radius) = tag_geometry(value, *font, width);
+            let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
             std::f64::consts::PI * radius * radius
         })
         .sum();
@@ -208,7 +247,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     let mut particles = Vec::with_capacity(ordered.len());
     for (index, (value, font)) in ordered.iter().zip(&value_fonts).enumerate() {
-        let (_, _, _, _, _, radius) = tag_geometry(value, *font, width);
+        let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
         let normalized = if (maximum - minimum).abs() <= f64::EPSILON {
             0.5
         } else {
@@ -322,7 +361,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     let mut placed = Vec::with_capacity(ordered.len());
     for (index, (value, font)) in ordered.iter().zip(value_fonts).enumerate() {
-        let (name_text, value_text, name_font, tag_width, tag_height, radius) =
+        let (name_text, value_text, name_font, tag_width, tag_height, radius, name_line_count) =
             tag_geometry(value, font, width);
         let particle = &particles[index];
         placed.push(PlacedTag {
@@ -330,6 +369,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             name_text,
             value_text,
             name_font_size: name_font,
+            name_line_count,
             value_font_size: font,
             perimeter_radius: radius,
             x: particle.cx - tag_width / 2.0,
@@ -426,11 +466,49 @@ mod tests {
     }
 
     #[test]
+    fn long_names_are_wrapped_without_ellipsis_or_data_loss() {
+        let name = "long temperature sensor name with several words";
+        let values = vec![CloudValue {
+            label: name.to_string(),
+            value: 75.0,
+            units: "°C".to_string(),
+        }];
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        let rendered = tags[0]
+            .name_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(rendered, name);
+        assert!(!rendered.contains("..."));
+    }
+
+    #[test]
+    fn dense_layout_returns_every_tag_inside_the_panel() {
+        let values: Vec<CloudValue> = (0..20)
+            .map(|index| CloudValue {
+                label: format!("sensor {index}"),
+                value: 20.0 + index as f64,
+                units: "°C".to_string(),
+            })
+            .collect();
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        assert_eq!(tags.len(), values.len());
+        assert!(tags.iter().all(|tag| {
+            tag.x >= 0.0
+                && tag.y >= 0.0
+                && tag.x + tag.width <= CLOUD_WIDTH as f64
+                && tag.y + tag.height <= CLOUD_HEIGHT as f64
+        }));
+    }
+
+    #[test]
     fn all_equal_values_keep_value_larger_than_name() {
         let values = vec![value("A", 50.0), value("B", 50.0)];
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
-        assert!(tags
-            .iter()
-            .all(|tag| tag.value_font_size > tag.name_font_size));
+        assert!(
+            tags.iter()
+                .all(|tag| tag.value_font_size > tag.name_font_size)
+        );
     }
 }
