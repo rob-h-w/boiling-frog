@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use log::error;
 
 use crate::error::{NoSensorDataError, SensorReadError};
-use crate::sensor_source::{SensorReading, SensorSource, SensorSnapshot};
+use crate::sensor_source::{SensorReading, SensorSnapshot, SensorSource};
 use crate::simple_types::{Fan, Temp};
 use crate::sysinfo_source::SysinfoSource;
 use crate::units::{CELSIUS, RPM};
@@ -87,9 +87,7 @@ impl Engine {
         Err(cache
             .temp_error
             .clone()
-            .map(|message| -> GenericError {
-                Box::new(SensorReadError { message })
-            })
+            .map(|message| -> GenericError { Box::new(SensorReadError { message }) })
             .unwrap_or_else(|| Box::new(NoSensorDataError {})))
     }
 
@@ -107,9 +105,7 @@ impl Engine {
         Err(cache
             .fan_error
             .clone()
-            .map(|message| -> GenericError {
-                Box::new(SensorReadError { message })
-            })
+            .map(|message| -> GenericError { Box::new(SensorReadError { message }) })
             .unwrap_or_else(|| Box::new(NoSensorDataError {})))
     }
 }
@@ -220,6 +216,8 @@ fn max_reading(readings: &[SensorReading]) -> Option<SensorReading> {
 fn sleep_until_next_poll(poll_interval: Duration, stop: &AtomicBool) {
     let deadline = Instant::now() + poll_interval;
     while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())));
+        thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
