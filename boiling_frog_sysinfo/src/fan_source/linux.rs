@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::GenericError;
 use crate::error::SensorReadError;
 use crate::sensor_source::{FanSource, SensorReading, SharedError};
-use crate::GenericError;
 
 const HWMON_ROOT: &str = "/sys/class/hwmon";
 

@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use log::error;
 
+use crate::GenericError;
 use crate::error::{NoSensorDataError, SensorReadError};
 use crate::sensor_source::{SensorSnapshot, SensorSource};
 use crate::simple_types::{Fan, Temp};
 use crate::sysinfo_source::SysinfoSource;
 use crate::units::{CELSIUS, RPM};
-use crate::GenericError;
 
 /// How often the worker thread polls the sensors. `sysinfo` offers no change
 /// notifications, so polling is required.
@@ -136,10 +136,10 @@ impl std::fmt::Debug for Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Ok(mut handle) = self.worker.lock() {
-            if let Some(handle) = handle.take() {
-                let _ = handle.join();
-            }
+        if let Ok(mut handle) = self.worker.lock()
+            && let Some(handle) = handle.take()
+        {
+            let _ = handle.join();
         }
     }
 }
@@ -220,10 +220,10 @@ fn store_errors(cache: &Arc<Mutex<Cache>>, message: String) {
 }
 
 fn notify(on_update: &Arc<Mutex<Option<UpdateCallback>>>) {
-    if let Ok(slot) = on_update.lock() {
-        if let Some(callback) = slot.as_ref() {
-            callback();
-        }
+    if let Ok(slot) = on_update.lock()
+        && let Some(callback) = slot.as_ref()
+    {
+        callback();
     }
 }
 

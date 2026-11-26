@@ -1,8 +1,8 @@
 use sysinfo::Components;
 
+use crate::GenericError;
 use crate::fan_source::platform_fan_source;
 use crate::sensor_source::{FanSource, SensorReading, SensorSnapshot, SensorSource};
-use crate::GenericError;
 
 /// Temperature source backed by the `sysinfo` crate (works on Linux, Windows
 /// and macOS). Fan readings come from the platform fan source (Linux only

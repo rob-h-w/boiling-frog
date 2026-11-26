@@ -19,16 +19,16 @@
  */
 
 use futures::StreamExt;
-use gtk::prelude::*;
 use gtk::Orientation::{Horizontal, Vertical};
+use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Box, Frame, Label, Orientation, Widget};
 
+use boiling_frog_sysinfo::GenericError;
 use boiling_frog_sysinfo::engine::Engine;
 use boiling_frog_sysinfo::simple_types::{Fan, Temp};
-use boiling_frog_sysinfo::GenericError;
 
 use crate::config::MARGIN;
-use crate::value_cloud::{CloudValue, ValueCloud, CLOUD_HEIGHT, CLOUD_WIDTH};
+use crate::value_cloud::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, ValueCloud};
 
 mod config;
 mod ui_format;
