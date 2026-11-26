@@ -245,6 +245,27 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             .collect();
     }
 
+    // In very dense clouds, logarithmic compression alone may still leave
+    // too much circular area. Scale all font sizes together until the
+    // perimeter set fits the fixed panel; relative value ordering is preserved.
+    loop {
+        let circular_area: f64 = ordered
+            .iter()
+            .zip(&value_fonts)
+            .map(|(value, font)| {
+                let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
+                std::f64::consts::PI * radius * radius
+            })
+            .sum();
+        let lowest_font = value_fonts.iter().copied().fold(f64::INFINITY, f64::min);
+        if circular_area <= available_area * 0.72 || lowest_font <= 6.0 {
+            break;
+        }
+        for font in &mut value_fonts {
+            *font = (*font * 0.88).max(6.0);
+        }
+    }
+
     let mut particles = Vec::with_capacity(ordered.len());
     for (index, (value, font)) in ordered.iter().zip(&value_fonts).enumerate() {
         let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
@@ -312,7 +333,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     // Final circle-contact pass: preserve every tag's circular perimeter and
     // separate only pairs whose perimeters currently overlap.
-    for pass in 0..500 {
+    for pass in 0..3000 {
         for left in 0..particles.len() {
             for right in (left + 1)..particles.len() {
                 let dx = particles[right].cx - particles[left].cx;
@@ -453,8 +474,20 @@ mod tests {
             for other in tags.iter().skip(index + 1) {
                 let ox = other.x + other.width / 2.0;
                 let oy = other.y + other.height / 2.0;
+                if (cx - ox).hypot(cy - oy) < tag.perimeter_radius + other.perimeter_radius - 1.0 {
+                    eprintln!(
+                        "overlap ({cx:.1},{cy:.1}) r={} with ({ox:.1},{oy:.1}) r={} distance={:.1}",
+                        tag.perimeter_radius,
+                        other.perimeter_radius,
+                        (cx - ox).hypot(cy - oy),
+                    );
+                }
                 assert!(
-                    (cx - ox).hypot(cy - oy) >= tag.perimeter_radius + other.perimeter_radius - 1.0
+                    (cx - ox).hypot(cy - oy) >= tag.perimeter_radius + other.perimeter_radius - 1.0,
+                    "overlap: ({cx:.1},{cy:.1},r={:.1}) vs ({ox:.1},{oy:.1},r={:.1}), distance={:.1}",
+                    tag.perimeter_radius,
+                    other.perimeter_radius,
+                    (cx - ox).hypot(cy - oy),
                 );
             }
         }
