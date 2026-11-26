@@ -6,10 +6,20 @@ const MAX_FONT_SIZE: f64 = 42.0;
 const PANEL_PADDING: f64 = 12.0;
 const NAME_FONT_RATIO: f64 = 0.55;
 
-use gtk::cairo::{Context, FontSlant, FontWeight};
-use gtk::{DrawingArea, prelude::*};
+use gtk::prelude::*;
+use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn pango_size(font_size: f64) -> i32 {
+    (font_size * 1024.0).round() as i32
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudValue {
@@ -43,55 +53,70 @@ struct Particle {
 }
 
 pub struct ValueCloud {
-    area: DrawingArea,
+    fixed: Fixed,
     values: Rc<RefCell<Vec<CloudValue>>>,
 }
 
 impl ValueCloud {
     pub fn new() -> ValueCloud {
-        let area = DrawingArea::builder()
+        let fixed = Fixed::builder()
             .width_request(CLOUD_WIDTH)
             .height_request(CLOUD_HEIGHT)
-            .content_width(CLOUD_WIDTH)
-            .content_height(CLOUD_HEIGHT)
             .build();
         let values = Rc::new(RefCell::new(Vec::new()));
-        let draw_values = values.clone();
-
-        area.set_draw_func(
-            move |_area: &DrawingArea, context: &Context, width: i32, height: i32| {
-                let values = draw_values.borrow();
-                let tags = layout_cloud(&values, width, height);
-                for tag in tags {
-                    context.set_source_rgb(0.18, 0.18, 0.18);
-                    context.select_font_face("Sans", FontSlant::Normal, FontWeight::Normal);
-
-                    context.set_font_size(tag.name_font_size);
-                    for (line_index, line) in tag.name_text.lines().enumerate() {
-                        context.move_to(
-                            tag.x,
-                            tag.y + tag.name_font_size * (line_index as f64 + 1.0),
-                        );
-                        let _ = context.show_text(line);
-                    }
-
-                    context.set_font_size(tag.value_font_size);
-                    context.move_to(tag.x, tag.y + tag.height - tag.value_font_size * 0.22);
-                    let _ = context.show_text(&tag.value_text);
-                }
-            },
-        );
-
-        ValueCloud { area, values }
+        ValueCloud { fixed, values }
     }
 
-    pub fn area(&self) -> &DrawingArea {
-        &self.area
+    pub fn area(&self) -> &Fixed {
+        &self.fixed
     }
 
     pub fn set_values(&self, values: Vec<CloudValue>) {
         *self.values.borrow_mut() = values;
-        self.area.queue_draw();
+        self.render();
+    }
+
+    fn render(&self) {
+        let mut child = self.fixed.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            self.fixed.remove(&widget);
+        }
+
+        let values = self.values.borrow();
+        for tag in layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT) {
+            let tag_box = GtkBox::builder()
+                .orientation(Orientation::Vertical)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+
+            let name = Label::builder()
+                .label(escape_markup(&tag.name_text))
+                .use_markup(true)
+                .wrap(true)
+                .justify(Justification::Center)
+                .build();
+            name.set_markup(&format!(
+                "<span size=\"{}\" weight=\"bold\">{}</span>",
+                pango_size(tag.name_font_size),
+                escape_markup(&tag.name_text)
+            ));
+
+            let value = Label::builder()
+                .use_markup(true)
+                .justify(Justification::Center)
+                .build();
+            value.set_markup(&format!(
+                "<span size=\"{}\" weight=\"bold\">{}</span>",
+                pango_size(tag.value_font_size),
+                escape_markup(&tag.value_text)
+            ));
+
+            tag_box.append(&name);
+            tag_box.append(&value);
+            self.fixed.put(&tag_box, tag.x, tag.y);
+        }
     }
 }
 
