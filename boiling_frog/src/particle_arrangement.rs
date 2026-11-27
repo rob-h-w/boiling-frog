@@ -33,6 +33,7 @@ pub struct ParticleSpec {
 pub struct ParticlePosition {
     pub id: String,
     pub center: Point,
+    pub radius: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,8 @@ struct Particle {
     target: Point,
     velocity: Point,
     radius: f64,
+    target_radius: f64,
+    radius_velocity: f64,
     remaining_time: Duration,
     collided: bool,
     sliding_around: Option<String>,
@@ -70,6 +73,7 @@ impl ParticleArrangement {
             .map(|particle| ParticlePosition {
                 id: particle.id.clone(),
                 center: particle.center,
+                radius: particle.radius,
             })
             .collect()
     }
@@ -91,6 +95,9 @@ impl ParticleArrangement {
                 let center = previous
                     .get(&spec.id)
                     .map_or(target, |particle| particle.center);
+                let radius = previous
+                    .get(&spec.id)
+                    .map_or(spec.radius, |particle| particle.radius);
                 Particle {
                     id: spec.id.clone(),
                     center,
@@ -99,7 +106,9 @@ impl ParticleArrangement {
                         x: (target.x - center.x) / update_seconds,
                         y: (target.y - center.y) / update_seconds,
                     },
-                    radius: spec.radius,
+                    radius,
+                    target_radius: spec.radius,
+                    radius_velocity: (spec.radius - radius) / update_seconds,
                     remaining_time: self.update_period,
                     collided: false,
                     sliding_around: None,
@@ -127,6 +136,16 @@ impl ParticleArrangement {
             if step_seconds <= 0.0 {
                 continue;
             }
+            self.particles[index].radius = (self.particles[index].radius
+                + self.particles[index].radius_velocity * step_seconds)
+                .clamp(
+                    self.particles[index]
+                        .radius
+                        .min(self.particles[index].target_radius),
+                    self.particles[index]
+                        .radius
+                        .max(self.particles[index].target_radius),
+                );
             let displacement = Point {
                 x: self.particles[index].velocity.x * step_seconds,
                 y: self.particles[index].velocity.y * step_seconds,
@@ -177,6 +196,7 @@ impl ParticleArrangement {
                 if !self.particles[index].collided {
                     self.particles[index].center = self.particles[index].target;
                 }
+                self.particles[index].radius = self.particles[index].target_radius;
                 self.particles[index].velocity = Point::default();
             }
         }
@@ -592,6 +612,8 @@ mod tests {
             target: center,
             velocity: Point::default(),
             radius,
+            target_radius: radius,
+            radius_velocity: 0.0,
             remaining_time: Duration::from_millis(500),
             collided: false,
             sliding_around: None,
@@ -630,6 +652,7 @@ mod tests {
             .map(|(spec, point)| ParticlePosition {
                 id: spec.id.clone(),
                 center: *point,
+                radius: spec.radius,
             })
             .collect();
         let radii: Vec<_> = specs.iter().map(|spec| spec.radius).collect();
@@ -844,8 +867,54 @@ mod tests {
             spec("c", 22.0, 0.5),
         ]);
 
-        let positions = cloud.positions();
-        assert!(positions_are_separated(&positions, &[22.0, 22.0, 22.0]));
+        assert!(
+            cloud
+                .positions()
+                .iter()
+                .all(|position| position.radius == 10.0)
+        );
+        for expected_radius in [16.0, 22.0] {
+            let positions = cloud.advance(Duration::from_millis(250));
+            let radii: Vec<_> = positions.iter().map(|position| position.radius).collect();
+            assert!(
+                radii
+                    .iter()
+                    .all(|radius| (radius - expected_radius).abs() < 1.0e-4)
+            );
+            assert!(positions_are_separated(&positions, &radii));
+        }
+    }
+
+    #[test]
+    fn shrinking_radii_and_particle_positions_animate_together() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[
+            spec("a", 22.0, 0.3),
+            spec("b", 22.0, 0.7),
+            spec("c", 22.0, 0.5),
+        ]);
+        cloud.advance(Duration::from_millis(500));
+        cloud.set_targets(&[
+            spec("a", 10.0, 0.3),
+            spec("b", 10.0, 0.7),
+            spec("c", 10.0, 0.5),
+        ]);
+
+        assert!(
+            cloud
+                .positions()
+                .iter()
+                .all(|position| position.radius == 22.0)
+        );
+        let positions = cloud.advance(Duration::from_millis(250));
+        let radii: Vec<_> = positions.iter().map(|position| position.radius).collect();
+        assert!(radii.iter().all(|radius| (radius - 16.0).abs() < 1.0e-4));
+        assert!(positions_are_separated(&positions, &radii));
+
+        let positions = cloud.advance(Duration::from_millis(250));
+        let radii: Vec<_> = positions.iter().map(|position| position.radius).collect();
+        assert!(radii.iter().all(|radius| (radius - 10.0).abs() < 1.0e-4));
+        assert!(positions_are_separated(&positions, &radii));
     }
 
     #[test]
