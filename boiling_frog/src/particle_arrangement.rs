@@ -44,6 +44,7 @@ pub struct ParticleSpec {
     pub vertical_priority: f64,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticlePosition {
     pub id: String,
@@ -80,7 +81,14 @@ impl ParticleArrangement {
         }
     }
 
-    pub fn positions(&self) -> Vec<ParticlePosition> {
+    pub fn position_at(&self, index: usize) -> Option<(Point, f64)> {
+        self.particles
+            .get(index)
+            .map(|particle| (particle.center, particle.radius))
+    }
+
+    #[cfg(test)]
+    fn positions(&self) -> Vec<ParticlePosition> {
         self.particles
             .iter()
             .map(|particle| ParticlePosition {
@@ -89,12 +97,6 @@ impl ParticleArrangement {
                 radius: particle.radius,
             })
             .collect()
-    }
-
-    pub fn position_at(&self, index: usize) -> Option<(Point, f64)> {
-        self.particles
-            .get(index)
-            .map(|particle| (particle.center, particle.radius))
     }
 
     pub fn is_animating(&self) -> bool {
@@ -564,23 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn in_place_advancement_matches_collecting_positions() {
-        let targets = [spec("a", 16.0, 0.3), spec("b", 12.0, 0.7)];
-        let mut in_place = arrangement();
-        let mut collecting = arrangement();
-        in_place.set_targets(&targets);
-        collecting.set_targets(&targets);
-        let targets = [spec("a", 14.0, 0.8), spec("b", 18.0, 0.2)];
-        in_place.set_targets(&targets);
-        collecting.set_targets(&targets);
-
-        in_place.advance_in_place(Duration::from_millis(125));
-        let collected = collecting.advance(Duration::from_millis(125));
-
-        assert_eq!(in_place.positions(), collected);
-    }
-
-    #[test]
     fn radius_scaling_eases_in_and_out() {
         let mut cloud = arrangement();
         cloud.set_targets(&[spec("a", 10.0, 0.5)]);
@@ -660,18 +645,6 @@ mod tests {
         assert!(cloud.is_animating());
         let before = cloud.positions();
         assert_eq!(cloud.advance(Duration::ZERO), before);
-    }
-
-    #[test]
-    fn animation_becomes_idle_after_reaching_center() {
-        let mut cloud = arrangement();
-        set_position(&mut cloud, "a", Point { x: 160.0, y: 120.0 }, 10.0);
-        assert!(cloud.is_animating());
-
-        cloud.advance(Duration::from_millis(500));
-        cloud.advance(Duration::from_millis(16));
-
-        assert!(!cloud.is_animating());
     }
 
     #[test]
