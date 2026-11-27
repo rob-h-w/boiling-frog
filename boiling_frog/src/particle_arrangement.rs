@@ -35,15 +35,15 @@ fn eased_value(start: f64, target: f64, progress: f64) -> f64 {
     start + (target - start) * eased_progress
 }
 
-fn trajectory_position(
+fn trajectory_state(
     start: Point,
     target: Point,
     start_velocity: Point,
     duration: Duration,
     elapsed: Duration,
-) -> Point {
+) -> (Point, Point) {
     if duration.is_zero() {
-        return target;
+        return (target, Point::default());
     }
     let t = progress(elapsed, duration);
     let t2 = t * t;
@@ -52,32 +52,22 @@ fn trajectory_position(
     let start_tangent = duration_seconds * (t3 - 2.0 * t2 + t);
     let start_weight = 2.0 * t3 - 3.0 * t2 + 1.0;
     let target_weight = -2.0 * t3 + 3.0 * t2;
-    Point {
+    let position = Point {
         x: start.x * start_weight + start_velocity.x * start_tangent + target.x * target_weight,
         y: start.y * start_weight + start_velocity.y * start_tangent + target.y * target_weight,
-    }
-}
-
-fn trajectory_velocity(
-    start: Point,
-    target: Point,
-    start_velocity: Point,
-    duration: Duration,
-    elapsed: Duration,
-) -> Point {
-    if duration.is_zero() {
-        return Point::default();
-    }
-    let t = progress(elapsed, duration);
-    let t2 = t * t;
-    let duration_seconds = duration.as_secs_f64();
-    let start_weight = (6.0 * t2 - 6.0 * t) / duration_seconds;
-    let tangent_weight = 3.0 * t2 - 4.0 * t + 1.0;
-    let target_weight = (-6.0 * t2 + 6.0 * t) / duration_seconds;
-    Point {
-        x: start.x * start_weight + start_velocity.x * tangent_weight + target.x * target_weight,
-        y: start.y * start_weight + start_velocity.y * tangent_weight + target.y * target_weight,
-    }
+    };
+    let start_velocity_weight = 3.0 * t2 - 4.0 * t + 1.0;
+    let position_velocity_weight = (6.0 * t2 - 6.0 * t) / duration_seconds;
+    let target_velocity_weight = (-6.0 * t2 + 6.0 * t) / duration_seconds;
+    let velocity = Point {
+        x: start.x * position_velocity_weight
+            + start_velocity.x * start_velocity_weight
+            + target.x * target_velocity_weight,
+        y: start.y * position_velocity_weight
+            + start_velocity.y * start_velocity_weight
+            + target.y * target_velocity_weight,
+    };
+    (position, velocity)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,30 +215,29 @@ impl ParticleArrangement {
                 continue;
             }
             let next_elapsed = self.particles[index].elapsed_time + step_time;
-            let displacement = if self.particles[index].collided {
-                Point {
-                    x: self.particles[index].velocity.x * step_seconds,
-                    y: self.particles[index].velocity.y * step_seconds,
-                }
+            let (displacement, planned_velocity) = if self.particles[index].collided {
+                (
+                    Point {
+                        x: self.particles[index].velocity.x * step_seconds,
+                        y: self.particles[index].velocity.y * step_seconds,
+                    },
+                    self.particles[index].velocity,
+                )
             } else {
-                let from = trajectory_position(
-                    self.particles[index].motion_start,
-                    self.particles[index].target,
-                    self.particles[index].motion_start_velocity,
-                    self.update_period,
-                    self.particles[index].elapsed_time,
-                );
-                let to = trajectory_position(
+                let (to, velocity) = trajectory_state(
                     self.particles[index].motion_start,
                     self.particles[index].target,
                     self.particles[index].motion_start_velocity,
                     self.update_period,
                     next_elapsed,
                 );
-                Point {
-                    x: to.x - from.x,
-                    y: to.y - from.y,
-                }
+                (
+                    Point {
+                        x: to.x - self.particles[index].center.x,
+                        y: to.y - self.particles[index].center.y,
+                    },
+                    velocity,
+                )
             };
             let sliding_index = self.particles[index]
                 .sliding_around
@@ -290,13 +279,7 @@ impl ParticleArrangement {
             self.particles[index].velocity = if collided || self.particles[index].collided {
                 velocity
             } else {
-                trajectory_velocity(
-                    self.particles[index].motion_start,
-                    self.particles[index].target,
-                    self.particles[index].motion_start_velocity,
-                    self.update_period,
-                    next_elapsed,
-                )
+                planned_velocity
             };
             self.particles[index].collided |= collided;
             self.particles[index].sliding_around = sliding_around;
