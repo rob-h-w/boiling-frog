@@ -139,6 +139,17 @@ impl ParticleArrangement {
             .collect()
     }
 
+    pub fn is_animating(&self) -> bool {
+        self.particles.iter().any(|particle| {
+            !particle.remaining_time.is_zero()
+                && ((particle.center.x - particle.target.x)
+                    .hypot(particle.center.y - particle.target.y)
+                    > COLLISION_EPSILON
+                    || particle.velocity.length() > COLLISION_EPSILON
+                    || (particle.radius - particle.target_radius).abs() > COLLISION_EPSILON)
+        })
+    }
+
     pub fn set_targets(&mut self, specs: &[ParticleSpec]) {
         let Some(targets) = layout_targets(specs, self.width as i32, self.height as i32) else {
             return;
@@ -947,8 +958,23 @@ mod tests {
     fn zero_elapsed_time_does_not_move_particles() {
         let mut cloud = arrangement();
         cloud.set_targets(&[spec("a", 16.0, 0.5)]);
+        assert!(!cloud.is_animating());
+        cloud.set_targets(&[spec("a", 16.0, 0.0)]);
+        assert!(cloud.is_animating());
         let before = cloud.positions();
         assert_eq!(cloud.advance(Duration::ZERO), before);
+    }
+
+    #[test]
+    fn animation_becomes_idle_after_reaching_targets() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("a", 16.0, 0.5)]);
+        cloud.set_targets(&[spec("a", 16.0, 0.0)]);
+        assert!(cloud.is_animating());
+
+        cloud.advance(Duration::from_millis(500));
+
+        assert!(!cloud.is_animating());
     }
 
     #[test]
