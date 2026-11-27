@@ -65,6 +65,8 @@ struct CloudTag {
     perimeter_radius: f64,
     last_name_size: Cell<Option<i32>>,
     last_value_size: Cell<Option<i32>>,
+    last_center: Cell<Option<Point>>,
+    last_scale: Cell<Option<f64>>,
 }
 
 impl CloudTag {
@@ -92,11 +94,15 @@ impl CloudTag {
             ));
             self.last_value_size.set(Some(value_size));
         }
-        fixed.move_(
-            &self.widget,
-            center.x - self.width * scale / 2.0,
-            center.y - self.height * scale / 2.0,
-        );
+        if self.last_center.get() != Some(center) || self.last_scale.get() != Some(scale) {
+            fixed.move_(
+                &self.widget,
+                center.x - self.width * scale / 2.0,
+                center.y - self.height * scale / 2.0,
+            );
+            self.last_center.set(Some(center));
+            self.last_scale.set(Some(scale));
+        }
     }
 }
 
@@ -266,6 +272,8 @@ impl ValueCloud {
                 perimeter_radius: tag.perimeter_radius,
                 last_name_size: Cell::new(None),
                 last_value_size: Cell::new(None),
+                last_center: Cell::new(None),
+                last_scale: Cell::new(None),
             };
             cloud_tag.render(&self.fixed, center, radius);
             animation.tags.push(cloud_tag);
