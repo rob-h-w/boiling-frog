@@ -22,6 +22,64 @@ impl Point {
     }
 }
 
+fn progress(elapsed: Duration, duration: Duration) -> f64 {
+    if duration.is_zero() {
+        1.0
+    } else {
+        (elapsed.as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0)
+    }
+}
+
+fn eased_value(start: f64, target: f64, progress: f64) -> f64 {
+    let eased_progress = progress * progress * (3.0 - 2.0 * progress);
+    start + (target - start) * eased_progress
+}
+
+fn trajectory_position(
+    start: Point,
+    target: Point,
+    start_velocity: Point,
+    duration: Duration,
+    elapsed: Duration,
+) -> Point {
+    if duration.is_zero() {
+        return target;
+    }
+    let t = progress(elapsed, duration);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let duration_seconds = duration.as_secs_f64();
+    let start_tangent = duration_seconds * (t3 - 2.0 * t2 + t);
+    let start_weight = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let target_weight = -2.0 * t3 + 3.0 * t2;
+    Point {
+        x: start.x * start_weight + start_velocity.x * start_tangent + target.x * target_weight,
+        y: start.y * start_weight + start_velocity.y * start_tangent + target.y * target_weight,
+    }
+}
+
+fn trajectory_velocity(
+    start: Point,
+    target: Point,
+    start_velocity: Point,
+    duration: Duration,
+    elapsed: Duration,
+) -> Point {
+    if duration.is_zero() {
+        return Point::default();
+    }
+    let t = progress(elapsed, duration);
+    let t2 = t * t;
+    let duration_seconds = duration.as_secs_f64();
+    let start_weight = (6.0 * t2 - 6.0 * t) / duration_seconds;
+    let tangent_weight = 3.0 * t2 - 4.0 * t + 1.0;
+    let target_weight = (-6.0 * t2 + 6.0 * t) / duration_seconds;
+    Point {
+        x: start.x * start_weight + start_velocity.x * tangent_weight + target.x * target_weight,
+        y: start.y * start_weight + start_velocity.y * tangent_weight + target.y * target_weight,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleSpec {
     pub id: String,
@@ -40,11 +98,14 @@ pub struct ParticlePosition {
 struct Particle {
     id: String,
     center: Point,
+    motion_start: Point,
     target: Point,
     velocity: Point,
+    motion_start_velocity: Point,
     radius: f64,
+    start_radius: f64,
     target_radius: f64,
-    radius_velocity: f64,
+    elapsed_time: Duration,
     remaining_time: Duration,
     collided: bool,
     sliding_around: Option<String>,
@@ -87,28 +148,26 @@ impl ParticleArrangement {
             .drain(..)
             .map(|particle| (particle.id.clone(), particle))
             .collect();
-        let update_seconds = self.update_period.as_secs_f64().max(f64::EPSILON);
         self.particles = specs
             .iter()
             .zip(targets)
             .map(|(spec, target)| {
-                let center = previous
-                    .get(&spec.id)
-                    .map_or(target, |particle| particle.center);
-                let radius = previous
-                    .get(&spec.id)
-                    .map_or(spec.radius, |particle| particle.radius);
+                let previous_particle = previous.get(&spec.id);
+                let center = previous_particle.map_or(target, |particle| particle.center);
+                let radius = previous_particle.map_or(spec.radius, |particle| particle.radius);
+                let velocity =
+                    previous_particle.map_or(Point::default(), |particle| particle.velocity);
                 Particle {
                     id: spec.id.clone(),
                     center,
+                    motion_start: center,
                     target,
-                    velocity: Point {
-                        x: (target.x - center.x) / update_seconds,
-                        y: (target.y - center.y) / update_seconds,
-                    },
+                    velocity,
+                    motion_start_velocity: velocity,
                     radius,
+                    start_radius: radius,
                     target_radius: spec.radius,
-                    radius_velocity: (spec.radius - radius) / update_seconds,
+                    elapsed_time: Duration::ZERO,
                     remaining_time: self.update_period,
                     collided: false,
                     sliding_around: None,
@@ -117,17 +176,23 @@ impl ParticleArrangement {
             .collect();
         self.resolve_overlaps();
         for particle in &mut self.particles {
-            particle.velocity = Point {
-                x: (particle.target.x - particle.center.x) / update_seconds,
-                y: (particle.target.y - particle.center.y) / update_seconds,
-            };
+            particle.motion_start = particle.center;
         }
     }
 
     pub fn advance(&mut self, elapsed: Duration) -> Vec<ParticlePosition> {
-        let seconds = elapsed.as_secs_f64().max(0.0);
-        if seconds == 0.0 {
+        if elapsed.is_zero() {
             return self.positions();
+        }
+
+        for particle in &mut self.particles {
+            let step_time = elapsed.min(particle.remaining_time);
+            let next_elapsed = particle.elapsed_time + step_time;
+            particle.radius = eased_value(
+                particle.start_radius,
+                particle.target_radius,
+                progress(next_elapsed, self.update_period),
+            );
         }
 
         for index in 0..self.particles.len() {
@@ -136,19 +201,31 @@ impl ParticleArrangement {
             if step_seconds <= 0.0 {
                 continue;
             }
-            self.particles[index].radius = (self.particles[index].radius
-                + self.particles[index].radius_velocity * step_seconds)
-                .clamp(
-                    self.particles[index]
-                        .radius
-                        .min(self.particles[index].target_radius),
-                    self.particles[index]
-                        .radius
-                        .max(self.particles[index].target_radius),
+            let next_elapsed = self.particles[index].elapsed_time + step_time;
+            let displacement = if self.particles[index].collided {
+                Point {
+                    x: self.particles[index].velocity.x * step_seconds,
+                    y: self.particles[index].velocity.y * step_seconds,
+                }
+            } else {
+                let from = trajectory_position(
+                    self.particles[index].motion_start,
+                    self.particles[index].target,
+                    self.particles[index].motion_start_velocity,
+                    self.update_period,
+                    self.particles[index].elapsed_time,
                 );
-            let displacement = Point {
-                x: self.particles[index].velocity.x * step_seconds,
-                y: self.particles[index].velocity.y * step_seconds,
+                let to = trajectory_position(
+                    self.particles[index].motion_start,
+                    self.particles[index].target,
+                    self.particles[index].motion_start_velocity,
+                    self.update_period,
+                    next_elapsed,
+                );
+                Point {
+                    x: to.x - from.x,
+                    y: to.y - from.y,
+                }
             };
             let sliding_index = self.particles[index]
                 .sliding_around
@@ -186,7 +263,18 @@ impl ParticleArrangement {
                 self.width,
                 self.height,
             );
-            self.particles[index].velocity = velocity;
+            self.particles[index].elapsed_time = next_elapsed;
+            self.particles[index].velocity = if collided || self.particles[index].collided {
+                velocity
+            } else {
+                trajectory_velocity(
+                    self.particles[index].motion_start,
+                    self.particles[index].target,
+                    self.particles[index].motion_start_velocity,
+                    self.update_period,
+                    next_elapsed,
+                )
+            };
             self.particles[index].collided |= collided;
             self.particles[index].sliding_around = sliding_around;
             self.particles[index].remaining_time = self.particles[index]
@@ -609,13 +697,16 @@ mod tests {
         arrangement.particles.push(Particle {
             id: id.to_string(),
             center,
+            motion_start: center,
             target: center,
             velocity: Point::default(),
+            motion_start_velocity: Point::default(),
             radius,
+            start_radius: radius,
             target_radius: radius,
-            radius_velocity: 0.0,
+            elapsed_time: Duration::ZERO,
             remaining_time: Duration::from_millis(500),
-            collided: false,
+            collided: true,
             sliding_around: None,
         });
     }
@@ -707,6 +798,45 @@ mod tests {
         let many = many_frames.positions()[0].center;
         assert!((one.x - many.x).abs() < 1.0e-4);
         assert!((one.y - many.y).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn retargeting_preserves_velocity_and_eases_it_toward_the_new_path() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("a", 16.0, 0.5)]);
+        cloud.set_targets(&[spec("a", 16.0, 0.0)]);
+        cloud.advance(Duration::from_millis(100));
+        let prior_velocity = cloud.particles[0].velocity;
+        assert!(prior_velocity.length() > 0.0);
+
+        cloud.set_targets(&[spec("a", 16.0, 1.0)]);
+        assert_eq!(cloud.particles[0].velocity, prior_velocity);
+
+        cloud.advance(Duration::from_millis(1));
+        let eased_velocity = cloud.particles[0].velocity;
+        assert!(
+            (eased_velocity.x - prior_velocity.x).hypot(eased_velocity.y - prior_velocity.y) < 1.0,
+            "velocity changed abruptly: prior={prior_velocity:?}, current={eased_velocity:?}"
+        );
+    }
+
+    #[test]
+    fn radius_scaling_eases_in_and_out() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("a", 10.0, 0.5)]);
+        cloud.set_targets(&[spec("a", 20.0, 0.5)]);
+
+        let start = cloud.positions()[0].radius;
+        let early = cloud.advance(Duration::from_millis(100))[0].radius;
+        let middle = cloud.advance(Duration::from_millis(150))[0].radius;
+        let late = cloud.advance(Duration::from_millis(150))[0].radius;
+        let end = cloud.advance(Duration::from_millis(100))[0].radius;
+
+        assert_eq!(start, 10.0);
+        assert!(early > start && early < 12.0, "early radius={early}");
+        assert!((middle - 15.0).abs() < 1.0e-4);
+        assert!(late > middle && late < 20.0);
+        assert_eq!(end, 20.0);
     }
 
     #[test]
