@@ -26,7 +26,7 @@ fn escape_markup(text: &str) -> String {
 }
 
 fn pango_size(font_size: f64) -> i32 {
-    (font_size * 1024.0).round() as i32
+    (font_size * 2.0).round() as i32 * 512
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +53,6 @@ pub struct PlacedTag {
 }
 
 struct CloudTag {
-    id: String,
     widget: GtkBox,
     name_label: Label,
     value_label: Label,
@@ -64,6 +63,8 @@ struct CloudTag {
     name_font_size: f64,
     value_font_size: f64,
     perimeter_radius: f64,
+    last_name_size: Cell<Option<i32>>,
+    last_value_size: Cell<Option<i32>>,
 }
 
 impl CloudTag {
@@ -75,16 +76,22 @@ impl CloudTag {
         } else {
             (content_radius / target_content_radius).max(0.0)
         };
-        self.name_label.set_markup(&format!(
-            "<span size=\"{}\" weight=\"bold\">{}</span>",
-            pango_size(self.name_font_size * scale),
-            escape_markup(&self.name_text)
-        ));
-        self.value_label.set_markup(&format!(
-            "<span size=\"{}\" weight=\"bold\">{}</span>",
-            pango_size(self.value_font_size * scale),
-            escape_markup(&self.value_text)
-        ));
+        let name_size = pango_size(self.name_font_size * scale);
+        if self.last_name_size.get() != Some(name_size) {
+            self.name_label.set_markup(&format!(
+                "<span size=\"{name_size}\" weight=\"bold\">{}</span>",
+                escape_markup(&self.name_text)
+            ));
+            self.last_name_size.set(Some(name_size));
+        }
+        let value_size = pango_size(self.value_font_size * scale);
+        if self.last_value_size.get() != Some(value_size) {
+            self.value_label.set_markup(&format!(
+                "<span size=\"{value_size}\" weight=\"bold\">{}</span>",
+                escape_markup(&self.value_text)
+            ));
+            self.last_value_size.set(Some(value_size));
+        }
         fixed.move_(
             &self.widget,
             center.x - self.width * scale / 2.0,
@@ -159,14 +166,10 @@ impl ValueCloud {
             );
             last_frame_time.set(Some(frame_time));
             let mut state = animation_state.borrow_mut();
-            let positions = state.arrangement.advance(elapsed);
-            let positions: HashMap<_, _> = positions
-                .into_iter()
-                .map(|position| (position.id, (position.center, position.radius)))
-                .collect();
-            for tag in &state.tags {
-                if let Some((center, radius)) = positions.get(&tag.id) {
-                    tag.render(fixed, *center, *radius);
+            state.arrangement.advance_in_place(elapsed);
+            for (index, tag) in state.tags.iter().enumerate() {
+                if let Some((center, radius)) = state.arrangement.position_at(index) {
+                    tag.render(fixed, center, radius);
                 }
             }
             if state.arrangement.is_animating() {
@@ -251,7 +254,6 @@ impl ValueCloud {
             ));
             self.fixed.put(&tag_box, center.x, center.y);
             let cloud_tag = CloudTag {
-                id: tag.id,
                 widget: tag_box,
                 name_label: name,
                 value_label: value,
@@ -262,6 +264,8 @@ impl ValueCloud {
                 name_font_size: tag.name_font_size,
                 value_font_size: tag.value_font_size,
                 perimeter_radius: tag.perimeter_radius,
+                last_name_size: Cell::new(None),
+                last_value_size: Cell::new(None),
             };
             cloud_tag.render(&self.fixed, center, radius);
             animation.tags.push(cloud_tag);
@@ -501,6 +505,13 @@ mod tests {
         let geometric_radius = (width * width / 4.0 + height * height / 4.0).sqrt();
 
         assert!((radius - geometric_radius - 10.2).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn animation_font_sizes_use_half_point_steps() {
+        assert_eq!(pango_size(10.0), 10 * 1024);
+        assert_eq!(pango_size(10.24), pango_size(10.0));
+        assert_eq!(pango_size(10.26), 10 * 1024 + 512);
     }
 
     #[test]
