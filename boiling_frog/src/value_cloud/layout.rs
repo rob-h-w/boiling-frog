@@ -112,9 +112,17 @@ fn wrap_name(name: &str, max_width: f64, font_size: f64) -> String {
     lines.join("\n")
 }
 
+fn format_value(value: f64, units: &str) -> String {
+    if units == "°C" {
+        format!("{value:.1}{units}")
+    } else {
+        format!("{value:.0}{units}")
+    }
+}
+
 fn tag_geometry(value: &CloudValue, value_font: f64, width: i32) -> TagGeometry {
     let name_font_size = value_font * NAME_FONT_RATIO;
-    let value_text = format!("{:.0}{}", value.value, value.units);
+    let value_text = format_value(value.value, &value.units);
     let max_text_width = width as f64 - 2.0 * PANEL_PADDING;
     let name_text = wrap_name(&value.label, max_text_width, name_font_size);
     let name_line_count = name_text.lines().count().max(1);
@@ -276,6 +284,18 @@ mod tests {
             (geometry.width.powi(2) / 4.0 + geometry.height.powi(2) / 4.0).sqrt();
 
         assert!((geometry.perimeter_radius - geometric_radius - 10.2).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn temperature_interpolation_is_visible_to_one_decimal_place() {
+        let geometry = tag_geometry(&value("sensor", 40.1), 20.0, CLOUD_WIDTH);
+        assert_eq!(geometry.value_text, "40.1°C");
+    }
+
+    #[test]
+    fn fan_interpolation_is_rounded_to_whole_rpm_for_display() {
+        assert_eq!(format_value(1200.4, "RPM"), "1200RPM");
+        assert_eq!(format_value(1200.6, "RPM"), "1201RPM");
     }
 
     #[test]

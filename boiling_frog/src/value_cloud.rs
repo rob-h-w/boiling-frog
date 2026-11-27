@@ -1,6 +1,7 @@
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -9,8 +10,11 @@ use layout::finite_value_range;
 use layout::layout_cloud;
 
 mod layout;
+mod transition;
 
+use layout::PlacedTag;
 pub use layout::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue};
+use transition::ReadingTransition;
 
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -31,6 +35,7 @@ fn perimeter_scale(radius: f64, perimeter_radius: f64) -> f64 {
 }
 
 struct CloudTag {
+    id: String,
     widget: GtkBox,
     name_label: Label,
     value_label: Label,
@@ -48,6 +53,57 @@ struct CloudTag {
 }
 
 impl CloudTag {
+    fn new(tag: &PlacedTag) -> CloudTag {
+        let widget = GtkBox::builder()
+            .orientation(Orientation::Vertical)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        let name_label = Label::builder()
+            .wrap(true)
+            .justify(Justification::Center)
+            .build();
+        let value_label = Label::builder().justify(Justification::Center).build();
+        widget.append(&name_label);
+        widget.append(&value_label);
+        CloudTag {
+            id: tag.id.clone(),
+            widget,
+            name_label,
+            value_label,
+            name_text: tag.name_text.clone(),
+            value_text: tag.value_text.clone(),
+            width: tag.width,
+            height: tag.height,
+            name_font_size: tag.name_font_size,
+            value_font_size: tag.value_font_size,
+            perimeter_radius: tag.perimeter_radius,
+            last_name_size: Cell::new(None),
+            last_value_size: Cell::new(None),
+            last_center: Cell::new(None),
+            last_scale: Cell::new(None),
+        }
+    }
+
+    fn update_layout(&mut self, tag: &PlacedTag) {
+        if self.name_text != tag.name_text {
+            self.name_text.clone_from(&tag.name_text);
+            self.last_name_size.set(None);
+        }
+        if self.value_text != tag.value_text {
+            self.value_text.clone_from(&tag.value_text);
+            self.last_value_size.set(None);
+        }
+        if self.width != tag.width || self.height != tag.height {
+            self.last_center.set(None);
+        }
+        self.width = tag.width;
+        self.height = tag.height;
+        self.name_font_size = tag.name_font_size;
+        self.value_font_size = tag.value_font_size;
+        self.perimeter_radius = tag.perimeter_radius;
+    }
+
     fn render(&self, fixed: &Fixed, center: Point, radius: f64) {
         let scale = perimeter_scale(radius, self.perimeter_radius);
         let name_size = pango_size(self.name_font_size * scale);
@@ -81,13 +137,15 @@ impl CloudTag {
 struct AnimationState {
     arrangement: ParticleArrangement,
     tags: Vec<CloudTag>,
+    values: Vec<CloudValue>,
+    value_transition: Option<ReadingTransition>,
 }
 
 pub struct ValueCloud {
     fixed: Fixed,
-    values: Rc<RefCell<Vec<CloudValue>>>,
     animation: Rc<RefCell<AnimationState>>,
     animation_active: Rc<Cell<bool>>,
+    update_period: Duration,
 }
 
 impl ValueCloud {
@@ -96,18 +154,19 @@ impl ValueCloud {
             .width_request(CLOUD_WIDTH)
             .height_request(CLOUD_HEIGHT)
             .build();
-        let values = Rc::new(RefCell::new(Vec::new()));
         let animation = Rc::new(RefCell::new(AnimationState {
             arrangement: ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, update_period),
             tags: Vec::new(),
+            values: Vec::new(),
+            value_transition: None,
         }));
         let animation_active = Rc::new(Cell::new(false));
 
         ValueCloud {
             fixed,
-            values,
             animation,
             animation_active,
+            update_period,
         }
     }
 
@@ -116,16 +175,40 @@ impl ValueCloud {
     }
 
     pub fn set_values(&self, values: Vec<CloudValue>) {
-        if *self.values.borrow() == values {
+        let mut animation = self.animation.borrow_mut();
+        if let Some(transition) = animation.value_transition.as_mut() {
+            transition.retarget(values);
+            drop(animation);
+            self.start_animation_if_needed();
             return;
         }
-        *self.values.borrow_mut() = values;
-        self.render();
+        if animation.values == values {
+            return;
+        }
+        if animation.values.is_empty() || self.update_period.is_zero() {
+            animation.values = values;
+            animation.update_layout(&self.fixed);
+        } else {
+            let transition =
+                ReadingTransition::new(animation.values.clone(), values, self.update_period);
+            animation.values = transition.current_values();
+            animation.value_transition = Some(transition);
+            animation.update_layout(&self.fixed);
+        }
+        drop(animation);
         self.start_animation_if_needed();
     }
 
     fn start_animation_if_needed(&self) {
-        if self.animation_active.get() || !self.animation.borrow().arrangement.is_animating() {
+        let should_animate = {
+            let animation = self.animation.borrow();
+            animation.arrangement.is_animating()
+                || animation
+                    .value_transition
+                    .as_ref()
+                    .is_some_and(|transition| !transition.is_complete())
+        };
+        if self.animation_active.get() || !should_animate {
             return;
         }
 
@@ -144,13 +227,32 @@ impl ValueCloud {
             );
             last_frame_time.set(Some(frame_time));
             let mut state = animation_state.borrow_mut();
+            let transition_update = state
+                .value_transition
+                .as_mut()
+                .and_then(|transition| transition.advance(elapsed));
+            if let Some(values) = transition_update {
+                state.values = values;
+                state.update_layout(fixed);
+            }
+            if state
+                .value_transition
+                .as_ref()
+                .is_some_and(ReadingTransition::is_complete)
+            {
+                state.value_transition = None;
+            }
             state.arrangement.advance_in_place(elapsed);
             for (index, tag) in state.tags.iter().enumerate() {
                 if let Some((center, radius)) = state.arrangement.position_at(index) {
                     tag.render(fixed, center, radius);
                 }
             }
-            if state.arrangement.is_animating() {
+            let value_transition_active = state
+                .value_transition
+                .as_ref()
+                .is_some_and(|transition| !transition.is_complete());
+            if state.arrangement.is_animating() || value_transition_active {
                 glib::ControlFlow::Continue
             } else {
                 animation_active.set(false);
@@ -158,17 +260,12 @@ impl ValueCloud {
             }
         });
     }
+}
 
-    fn render(&self) {
-        let mut child = self.fixed.first_child();
-        while let Some(widget) = child {
-            child = widget.next_sibling();
-            self.fixed.remove(&widget);
-        }
-
-        let values = self.values.borrow();
-        let placed_tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
-        let value_range = finite_value_range(&values);
+impl AnimationState {
+    fn update_layout(&mut self, fixed: &Fixed) {
+        let placed_tags = layout_cloud(&self.values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        let value_range = finite_value_range(&self.values);
         let specs: Vec<_> = placed_tags
             .iter()
             .map(|tag| ParticleSpec {
@@ -183,53 +280,40 @@ impl ValueCloud {
                 }),
             })
             .collect();
-        let mut animation = self.animation.borrow_mut();
-        animation.arrangement.set_targets(&specs);
-        animation.tags.clear();
+        self.arrangement.set_targets(&specs);
+
+        let mut tags_by_id: HashMap<_, _> = std::mem::take(&mut self.tags)
+            .into_iter()
+            .map(|tag| (tag.id.clone(), tag))
+            .collect();
+        let next_ids: std::collections::HashSet<_> =
+            placed_tags.iter().map(|tag| tag.id.as_str()).collect();
+        for (id, tag) in &tags_by_id {
+            if !next_ids.contains(id.as_str()) {
+                fixed.remove(&tag.widget);
+            }
+        }
+        let mut tags = Vec::with_capacity(placed_tags.len());
 
         for (index, tag) in placed_tags.into_iter().enumerate() {
-            let tag_box = GtkBox::builder()
-                .orientation(Orientation::Vertical)
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .build();
-
-            let name = Label::builder()
-                .wrap(true)
-                .justify(Justification::Center)
-                .build();
-
-            let value = Label::builder().justify(Justification::Center).build();
-
-            tag_box.append(&name);
-            tag_box.append(&value);
-            let (center, radius) = animation.arrangement.position_at(index).unwrap_or((
+            let mut cloud_tag = tags_by_id
+                .remove(&tag.id)
+                .unwrap_or_else(|| CloudTag::new(&tag));
+            cloud_tag.update_layout(&tag);
+            if cloud_tag.widget.parent().is_none() {
+                fixed.put(&cloud_tag.widget, 0.0, 0.0);
+            }
+            let (center, radius) = self.arrangement.position_at(index).unwrap_or((
                 Point {
                     x: tag.x + tag.width / 2.0,
                     y: tag.y + tag.height / 2.0,
                 },
                 tag.perimeter_radius,
             ));
-            self.fixed.put(&tag_box, center.x, center.y);
-            let cloud_tag = CloudTag {
-                widget: tag_box,
-                name_label: name,
-                value_label: value,
-                name_text: tag.name_text,
-                value_text: tag.value_text,
-                width: tag.width,
-                height: tag.height,
-                name_font_size: tag.name_font_size,
-                value_font_size: tag.value_font_size,
-                perimeter_radius: tag.perimeter_radius,
-                last_name_size: Cell::new(None),
-                last_value_size: Cell::new(None),
-                last_center: Cell::new(None),
-                last_scale: Cell::new(None),
-            };
-            cloud_tag.render(&self.fixed, center, radius);
-            animation.tags.push(cloud_tag);
+            cloud_tag.render(fixed, center, radius);
+            tags.push(cloud_tag);
         }
+        self.tags = tags;
     }
 }
 
