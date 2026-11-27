@@ -117,7 +117,7 @@ fn wrap_name(name: &str, max_width: f64) -> String {
     lines.join("\n")
 }
 
-fn format_value(value: f64, units: &str) -> String {
+pub(super) fn format_value(value: f64, units: &str) -> String {
     if units == "°C" {
         format!("{value:.1}{units}")
     } else {

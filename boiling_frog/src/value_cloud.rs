@@ -1,5 +1,5 @@
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Fixed, Orientation, Picture};
+use gtk::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -35,11 +35,12 @@ fn perimeter_scale(radius: f64, perimeter_radius: f64) -> f64 {
     }
 }
 
-/// Text is rendered once per content change into a paintable at this fixed
-/// base size, then scaled as a vector shape (via the picture's allocation);
-/// the text layout is never redone per tick, so the rendered size is
-/// continuous and no pango re-layout happens during animation.
-const BASE_FONT_SIZE: f64 = 32.0;
+/// Text is rasterized once per content change into a texture at this fixed
+/// base size, then only ever scaled *down* by the canvas (the base exceeds
+/// any drawn size, so glyphs stay crisp — scaling up would show large
+/// antialiased pixels). The text layout is never redone per tick, so the
+/// rendered size is continuous and no pango re-layout happens per frame.
+const BASE_FONT_SIZE: f64 = 64.0;
 
 /// The vector scale multiplier applied to text rendered at `BASE_FONT_SIZE`:
 /// exactly proportional to the animated font size and particle scale, with
@@ -48,65 +49,57 @@ fn rendered_font_scale(font_size: f64, scale: f64) -> f64 {
     font_size * scale / BASE_FONT_SIZE
 }
 
-struct CloudTag {
+/// Everything one particle needs to draw itself: its two texts as
+/// once-rendered paintables plus the animated geometry. No widgets involved.
+#[derive(Clone)]
+struct RenderTag {
     id: String,
-    widget: GtkBox,
-    name_picture: Picture,
-    value_picture: Picture,
     name_text: String,
     value_text: String,
-    base_name_size: Cell<(i32, i32)>,
-    base_value_size: Cell<(i32, i32)>,
+    name_texture: Option<gtk::gdk::Texture>,
+    value_texture: Option<gtk::gdk::Texture>,
+    base_name_size: (i32, i32),
+    base_value_size: (i32, i32),
     width: f64,
     height: f64,
     name_font_size: f64,
     value_font_size: f64,
     perimeter_radius: f64,
-    last_name_scale: Cell<Option<f64>>,
-    last_value_scale: Cell<Option<f64>>,
-    last_center: Cell<Option<Point>>,
-    last_scale: Cell<Option<f64>>,
+    center: Point,
+    scale: f64,
 }
 
-impl CloudTag {
-    fn new(tag: &PlacedTag) -> CloudTag {
-        let widget = GtkBox::builder()
-            .orientation(Orientation::Vertical)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-        let name_picture = Picture::new();
-        let value_picture = Picture::new();
-        widget.append(&name_picture);
-        widget.append(&value_picture);
-        let cloud_tag = CloudTag {
+impl RenderTag {
+    fn new(tag: &PlacedTag) -> RenderTag {
+        RenderTag {
             id: tag.id.clone(),
-            widget,
-            name_picture,
-            value_picture,
-            name_text: tag.name_text.clone(),
-            value_text: tag.value_text.clone(),
-            base_name_size: Cell::new((0, 0)),
-            base_value_size: Cell::new((0, 0)),
+            // Empty texts force update_layout to render the paintables.
+            name_text: String::new(),
+            value_text: String::new(),
+            name_texture: None,
+            value_texture: None,
+            base_name_size: (0, 0),
+            base_value_size: (0, 0),
             width: tag.width,
             height: tag.height,
             name_font_size: tag.name_font_size,
             value_font_size: tag.value_font_size,
             perimeter_radius: tag.perimeter_radius,
-            last_name_scale: Cell::new(None),
-            last_value_scale: Cell::new(None),
-            last_center: Cell::new(None),
-            last_scale: Cell::new(None),
-        };
-        let mut cloud_tag = cloud_tag;
-        cloud_tag.set_name_text(tag.name_text.clone());
-        cloud_tag.set_value_text(tag.value_text.clone());
-        cloud_tag
+            center: Point {
+                x: tag.x + tag.width / 2.0,
+                y: tag.y + tag.height / 2.0,
+            },
+            scale: 1.0,
+        }
     }
 
     /// Render the text once into a paintable at the fixed base size and
     /// measure it exactly once.
-    fn render_text(picture: &Picture, widget: &GtkBox, text: &str) -> (i32, i32) {
+    fn render_text(
+        widget: &CloudCanvas,
+        renderer: &gtk::gsk::CairoRenderer,
+        text: &str,
+    ) -> (Option<gtk::gdk::Texture>, (i32, i32)) {
         let context = widget.pango_context();
         let layout = gtk::pango::Layout::new(&context);
         layout.set_markup(&format!(
@@ -116,35 +109,47 @@ impl CloudTag {
         ));
         let snapshot = gtk::Snapshot::new();
         snapshot.append_layout(&layout, &widget.style_context().color());
-        if let Some(paintable) = snapshot.to_paintable(None) {
-            picture.set_paintable(Some(&paintable));
-        }
-        layout.pixel_size()
+        let texture = snapshot
+            .to_node()
+            .map(|node| renderer.render_texture(&node, None));
+        (texture, layout.pixel_size())
     }
 
-    fn set_name_text(&mut self, text: String) {
+    fn set_name_text(
+        &mut self,
+        widget: &CloudCanvas,
+        renderer: &gtk::gsk::CairoRenderer,
+        text: String,
+    ) {
+        let (texture, size) = Self::render_text(widget, renderer, &text);
         self.name_text = text;
-        let size = Self::render_text(&self.name_picture, &self.widget, &self.name_text);
-        self.base_name_size.set(size);
-        self.last_name_scale.set(None);
+        self.name_texture = texture;
+        self.base_name_size = size;
     }
 
-    fn set_value_text(&mut self, text: String) {
+    fn set_value_text(
+        &mut self,
+        widget: &CloudCanvas,
+        renderer: &gtk::gsk::CairoRenderer,
+        text: String,
+    ) {
+        let (texture, size) = Self::render_text(widget, renderer, &text);
         self.value_text = text;
-        let size = Self::render_text(&self.value_picture, &self.widget, &self.value_text);
-        self.base_value_size.set(size);
-        self.last_value_scale.set(None);
+        self.value_texture = texture;
+        self.base_value_size = size;
     }
 
-    fn update_layout(&mut self, tag: &PlacedTag) {
+    fn update_layout(
+        &mut self,
+        widget: &CloudCanvas,
+        renderer: &gtk::gsk::CairoRenderer,
+        tag: &PlacedTag,
+    ) {
         if self.name_text != tag.name_text {
-            self.set_name_text(tag.name_text.clone());
+            self.set_name_text(widget, renderer, tag.name_text.clone());
         }
         if self.value_text != tag.value_text {
-            self.set_value_text(tag.value_text.clone());
-        }
-        if self.width != tag.width || self.height != tag.height {
-            self.last_center.set(None);
+            self.set_value_text(widget, renderer, tag.value_text.clone());
         }
         self.width = tag.width;
         self.height = tag.height;
@@ -153,47 +158,144 @@ impl CloudTag {
         self.perimeter_radius = tag.perimeter_radius;
     }
 
-    fn render(&self, fixed: &Fixed, center: Point, radius: f64) {
-        let scale = perimeter_scale(radius, self.perimeter_radius);
-        // Scale the rendered text as a vector shape by resizing the picture;
-        // the paintable's text layout is never touched here.
-        let name_scale = rendered_font_scale(self.name_font_size, scale);
-        if self.last_name_scale.get() != Some(name_scale) {
-            let (width, height) = self.base_name_size.get();
-            self.name_picture.set_size_request(
-                (width as f64 * name_scale).round() as i32,
-                (height as f64 * name_scale).round() as i32,
-            );
-            self.last_name_scale.set(Some(name_scale));
+    fn update_pose(&mut self, tag: &PlacedTag, center: Point, radius: f64) {
+        self.center = center;
+        self.scale = perimeter_scale(radius, self.perimeter_radius);
+        let _ = tag;
+    }
+
+    /// Destination rect of a text within the particle block: the block is
+    /// `width * scale` by `height * scale` centred on `center`, the name sits
+    /// at its top and the value directly below it, both centred horizontally.
+    fn text_rect(&self, base_size: (i32, i32), font_size: f64) -> (f64, f64, f64, f64) {
+        let text_scale = rendered_font_scale(font_size, self.scale);
+        let text_width = base_size.0 as f64 * text_scale;
+        let text_height = base_size.1 as f64 * text_scale;
+        let block_top = self.center.y - self.height * self.scale / 2.0;
+        (
+            self.center.x - text_width / 2.0,
+            block_top,
+            text_width,
+            text_height,
+        )
+    }
+}
+
+mod canvas {
+    use super::*;
+    use gtk::glib;
+    use gtk::subclass::prelude::{ObjectImpl, ObjectSubclass, WidgetImpl};
+
+    /// Single-widget canvas for a whole value cloud: one snapshot pass paints
+    /// the background and every particle, so a frame costs one redraw of one
+    /// widget instead of a relayout of a widget subtree.
+    #[derive(Default)]
+    pub struct CloudCanvasImp {
+        pub(super) tags: RefCell<Vec<RenderTag>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CloudCanvasImp {
+        const NAME: &'static str = "BoilingFrogCloudCanvas";
+        type ParentType = gtk::Widget;
+        type Type = CloudCanvas;
+    }
+
+    impl ObjectImpl for CloudCanvasImp {}
+
+    impl WidgetImpl for CloudCanvasImp {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let widget = self.obj();
+            let (width, height) = (widget.allocated_width(), widget.allocated_height());
+            if width <= 0 || height <= 0 {
+                return;
+            }
+            let bounds = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+            // Paint over the background first: the whole widget is redrawn
+            // every frame, so moved particles never leave trails.
+            let style = widget.style_context();
+            let background = style
+                .lookup_color("theme_bg_color")
+                .unwrap_or_else(|| style.color());
+            snapshot.append_color(&background, &bounds);
+            for tag in self.tags.borrow().iter() {
+                let name_height = tag.base_name_size.1 as f64
+                    * rendered_font_scale(tag.name_font_size, tag.scale);
+                let paint_text = |snapshot: &gtk::Snapshot,
+                                  texture: &Option<gtk::gdk::Texture>,
+                                  base_size: (i32, i32),
+                                  font_size: f64,
+                                  y_offset: f64| {
+                    let Some(texture) = texture else { return };
+                    let (x, y, w, h) = tag.text_rect(base_size, font_size);
+                    snapshot.save();
+                    snapshot.translate(&gtk::graphene::Point::new(x as f32, (y + y_offset) as f32));
+                    texture.snapshot(snapshot, w, h);
+                    snapshot.restore();
+                };
+                paint_text(
+                    snapshot,
+                    &tag.name_texture,
+                    tag.base_name_size,
+                    tag.name_font_size,
+                    0.0,
+                );
+                paint_text(
+                    snapshot,
+                    &tag.value_texture,
+                    tag.base_value_size,
+                    tag.value_font_size,
+                    name_height,
+                );
+            }
         }
-        let value_scale = rendered_font_scale(self.value_font_size, scale);
-        if self.last_value_scale.get() != Some(value_scale) {
-            let (width, height) = self.base_value_size.get();
-            self.value_picture.set_size_request(
-                (width as f64 * value_scale).round() as i32,
-                (height as f64 * value_scale).round() as i32,
-            );
-            self.last_value_scale.set(Some(value_scale));
+    }
+
+    glib::wrapper! {
+        pub struct CloudCanvas(ObjectSubclass<CloudCanvasImp>) @extends gtk::Widget, gtk::Buildable, gtk::ConstraintTarget;
+    }
+
+    impl CloudCanvas {
+        pub fn new() -> Self {
+            glib::Object::new()
         }
-        if self.last_center.get() != Some(center) || self.last_scale.get() != Some(scale) {
-            fixed.move_(
-                &self.widget,
-                center.x - self.width * scale / 2.0,
-                center.y - self.height * scale / 2.0,
-            );
-            self.last_center.set(Some(center));
-            self.last_scale.set(Some(scale));
+    }
+
+    impl Default for CloudCanvas {
+        fn default() -> Self {
+            Self::new()
         }
     }
 }
 
+use canvas::CloudCanvas;
+
 struct AnimationState {
     model: CloudModel,
-    tags: Vec<CloudTag>,
+    tags: Vec<RenderTag>,
+    renderer: gtk::gsk::CairoRenderer,
+}
+
+impl Drop for AnimationState {
+    fn drop(&mut self) {
+        self.renderer.unrealize();
+    }
+}
+
+impl AnimationState {
+    fn new(update_period: Duration) -> AnimationState {
+        let renderer = gtk::gsk::CairoRenderer::new();
+        renderer.realize(None).expect("realize cairo renderer");
+        AnimationState {
+            model: CloudModel::new(update_period),
+            tags: Vec::new(),
+            renderer,
+        }
+    }
 }
 
 pub struct ValueCloud {
-    fixed: Fixed,
+    canvas: CloudCanvas,
     animation: Rc<RefCell<AnimationState>>,
     animation_active: Rc<Cell<bool>>,
     profile_frames: bool,
@@ -201,34 +303,44 @@ pub struct ValueCloud {
 
 impl ValueCloud {
     pub fn new(update_period: Duration) -> ValueCloud {
-        let fixed = Fixed::builder()
-            .width_request(CLOUD_WIDTH)
-            .height_request(CLOUD_HEIGHT)
-            .build();
-        let animation = Rc::new(RefCell::new(AnimationState {
-            model: CloudModel::new(update_period),
-            tags: Vec::new(),
-        }));
+        let canvas = CloudCanvas::new();
+        canvas.set_size_request(CLOUD_WIDTH, CLOUD_HEIGHT);
+        let animation = Rc::new(RefCell::new(AnimationState::new(update_period)));
         let animation_active = Rc::new(Cell::new(false));
 
         ValueCloud {
-            fixed,
+            canvas,
             animation,
             animation_active,
             profile_frames: std::env::var_os("BOILING_FROG_PROFILE_FRAMES").is_some(),
         }
     }
 
-    pub fn area(&self) -> &Fixed {
-        &self.fixed
+    pub fn area(&self) -> &CloudCanvas {
+        &self.canvas
     }
 
     pub fn set_values(&self, values: Vec<CloudValue>) {
-        let mut animation = self.animation.borrow_mut();
-        animation.model.set_values(values);
-        animation.sync_widgets(&self.fixed);
-        drop(animation);
+        {
+            let mut animation = self.animation.borrow_mut();
+            animation.model.set_values(values);
+            animation.sync(&self.canvas);
+        }
+        if self.animation.borrow().model.is_active() {
+            self.canvas.queue_draw();
+        }
         self.start_animation_if_needed();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_advance_only(&self, elapsed: Duration) {
+        self.animation.borrow_mut().model.advance(elapsed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_sync_only(&self) {
+        let mut animation = self.animation.borrow_mut();
+        animation.sync(&self.canvas);
     }
 
     fn start_animation_if_needed(&self) {
@@ -243,11 +355,12 @@ impl ValueCloud {
         self.animation_active.set(true);
         let animation_state = Rc::clone(&self.animation);
         let animation_active = Rc::clone(&self.animation_active);
+        let canvas = self.canvas.clone();
         let started_at = Instant::now();
         let last_frame_time = Cell::new(None);
         let profile_frames = self.profile_frames;
         let profile_state = RefCell::new((Instant::now(), 0_u64, Duration::ZERO, Duration::ZERO));
-        self.fixed.add_tick_callback(move |fixed, frame_clock| {
+        self.canvas.add_tick_callback(move |_widget, frame_clock| {
             let work_started_at = profile_frames.then(Instant::now);
             let frame_time = frame_clock.frame_time();
             let elapsed = last_frame_time.get().map_or_else(
@@ -259,7 +372,14 @@ impl ValueCloud {
             last_frame_time.set(Some(frame_time));
             let mut state = animation_state.borrow_mut();
             state.model.advance(elapsed);
-            state.sync_widgets(fixed);
+            state.sync(&canvas);
+            // Full-widget redraw while anything is moving: the background is
+            // repainted every frame, so no trails. When settled, the tick
+            // callback stops and no redraws happen at all.
+            let active = state.model.is_active();
+            if active {
+                canvas.queue_draw();
+            }
             if let Some(work_started_at) = work_started_at {
                 let work = work_started_at.elapsed();
                 let mut profile = profile_state.borrow_mut();
@@ -277,7 +397,7 @@ impl ValueCloud {
                     *profile = (Instant::now(), 0, Duration::ZERO, Duration::ZERO);
                 }
             }
-            if state.model.is_active() {
+            if active {
                 glib::ControlFlow::Continue
             } else {
                 animation_active.set(false);
@@ -288,31 +408,25 @@ impl ValueCloud {
 }
 
 impl AnimationState {
-    fn sync_widgets(&mut self, fixed: &Fixed) {
-        let AnimationState { model, tags } = self;
+    fn sync(&mut self, canvas: &CloudCanvas) {
+        let AnimationState {
+            model,
+            tags,
+            renderer,
+        } = self;
         let placed_tags = model.placed_tags();
 
         let mut tags_by_id: HashMap<_, _> = std::mem::take(tags)
             .into_iter()
             .map(|tag| (tag.id.clone(), tag))
             .collect();
-        let next_ids: std::collections::HashSet<_> =
-            placed_tags.iter().map(|tag| tag.id.as_str()).collect();
-        for (id, tag) in &tags_by_id {
-            if !next_ids.contains(id.as_str()) {
-                fixed.remove(&tag.widget);
-            }
-        }
         let mut next_tags = Vec::with_capacity(placed_tags.len());
 
         for (index, tag) in placed_tags.iter().enumerate() {
-            let mut cloud_tag = tags_by_id
+            let mut render_tag = tags_by_id
                 .remove(&tag.id)
-                .unwrap_or_else(|| CloudTag::new(tag));
-            cloud_tag.update_layout(tag);
-            if cloud_tag.widget.parent().is_none() {
-                fixed.put(&cloud_tag.widget, 0.0, 0.0);
-            }
+                .unwrap_or_else(|| RenderTag::new(tag));
+            render_tag.update_layout(canvas, renderer, tag);
             let (center, radius) = model.position_at(index).unwrap_or((
                 Point {
                     x: tag.x + tag.width / 2.0,
@@ -320,10 +434,11 @@ impl AnimationState {
                 },
                 tag.perimeter_radius,
             ));
-            cloud_tag.render(fixed, center, radius);
-            next_tags.push(cloud_tag);
+            render_tag.update_pose(tag, center, radius);
+            next_tags.push(render_tag);
         }
         *tags = next_tags;
+        canvas.imp().tags.borrow_mut().clone_from(tags);
     }
 }
 
@@ -336,6 +451,25 @@ mod tests {
         assert_eq!(pango_size(10.0), 10 * 1024);
         assert_eq!(pango_size(10.24), pango_size(10.0));
         assert_eq!(pango_size(10.26), 10 * 1024 + 512);
+    }
+
+    #[test]
+    fn rendered_text_is_never_scaled_up_beyond_its_base_texture() {
+        // The base texture must be at least as large as any drawn text:
+        // scaling up would show large antialiased pixels.
+        const MIN_FONT: f64 = 10.0;
+        const MAX_FONT: f64 = 42.0;
+        for i in 0..100 {
+            let font = MIN_FONT + (MAX_FONT - MIN_FONT) * i as f64 / 99.0;
+            for j in 0..100 {
+                let scale = 0.05 + 1.45 * j as f64 / 99.0; // up to 1.5
+                assert!(
+                    rendered_font_scale(font, scale) <= 1.0,
+                    "font {font} scale {scale} would scale up to {}",
+                    rendered_font_scale(font, scale)
+                );
+            }
+        }
     }
 
     #[test]

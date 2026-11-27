@@ -518,3 +518,114 @@ mod rank_removal {
         );
     }
 }
+
+#[cfg(test)]
+mod overlap {
+    use super::*;
+
+    fn cloud_value_rpm(label: &str, value: f64) -> CloudValue {
+        CloudValue {
+            label: label.to_string(),
+            value,
+            units: "RPM".to_string(),
+        }
+    }
+
+    fn fan_values(update: u64) -> Vec<CloudValue> {
+        let direction = if (update / 4) % 2 == 0 { 1.0 } else { -1.0 };
+        [
+            ("CPU fan", 3200.0),
+            ("Case intake", 1800.0),
+            ("Case exhaust", 1450.0),
+            ("GPU fan", 980.0),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (l, v))| CloudValue {
+            label: l.to_string(),
+            value: v + direction * (i as f64 + 1.0) * update as f64 * 0.5,
+            units: "RPM".to_string(),
+        })
+        .collect()
+    }
+
+    /// Known issue (to fix next): when all fans read > 2000 RPM the values
+    /// are close together, so every particle gets a near-maximum font and
+    /// the bounding circles overlap. Ignored until worked on; run with
+    /// `cargo test high_rpm_fan_overlap -- --ignored` to see it fail.
+    #[test]
+    #[ignore = "known issue: overlap when all fans > 2000 RPM"]
+    fn high_rpm_fan_particles_overlap() {
+        let mut model = CloudModel::new(UPDATE_PERIOD);
+        // Fans ramp from below 2000 RPM to above it — the overlap was seen
+        // as the values crossed > 2000 RPM.
+        let base = [
+            ("CPU fan", 1600.0),
+            ("Case intake", 1400.0),
+            ("Case exhaust", 1200.0),
+            ("GPU fan", 1000.0),
+        ];
+        model.set_values(base.iter().map(|(l, v)| cloud_value_rpm(l, *v)).collect());
+        let mut min_ratio = f64::INFINITY;
+        for update in 0..16_u64 {
+            if update > 0 {
+                model.set_values(
+                    base.iter()
+                        .enumerate()
+                        .map(|(i, (l, v))| {
+                            cloud_value_rpm(l, v + update as f64 * 150.0 + i as f64 * 60.0)
+                        })
+                        .collect(),
+                );
+            }
+            for _ in 0..TICKS_PER_UPDATE {
+                model.advance(TICK);
+                let tags = model.placed_tags();
+                for i in 0..tags.len() {
+                    for j in (i + 1)..tags.len() {
+                        let (ci, _) = model.position_at(i).unwrap();
+                        let (cj, _) = model.position_at(j).unwrap();
+                        let dist = (ci.x - cj.x).hypot(ci.y - cj.y);
+                        let need = tags[i].perimeter_radius + tags[j].perimeter_radius;
+                        min_ratio = min_ratio.min(dist / need);
+                    }
+                }
+            }
+        }
+        assert!(
+            min_ratio > 1.02,
+            "high-RPM fans overlapped: min separation ratio {min_ratio:.3}"
+        );
+    }
+
+    /// Fan particles (one huge, several small) must keep a visible gap
+    /// between their bounding circles at all times, not merely touch.
+    #[test]
+    fn fan_particles_never_touch_or_overlap() {
+        let mut model = CloudModel::new(UPDATE_PERIOD);
+        model.set_values(fan_values(0));
+        let mut min_ratio = f64::INFINITY;
+        for update in 0..16u64 {
+            if update > 0 {
+                model.set_values(fan_values(update));
+            }
+            for _ in 0..TICKS_PER_UPDATE {
+                model.advance(TICK);
+                let tags = model.placed_tags();
+                for i in 0..tags.len() {
+                    for j in (i + 1)..tags.len() {
+                        let (ci, _) = model.position_at(i).unwrap();
+                        let (cj, _) = model.position_at(j).unwrap();
+                        let dist = (ci.x - cj.x).hypot(ci.y - cj.y);
+                        let need = tags[i].perimeter_radius + tags[j].perimeter_radius;
+                        min_ratio = min_ratio.min(dist / need);
+                    }
+                }
+            }
+        }
+        assert!(
+            min_ratio > 1.02,
+            "fan particles came within {min_ratio:.3} of their combined radii"
+        );
+    }
+}
