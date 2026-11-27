@@ -12,7 +12,7 @@ const LOGARITHMIC_CONTRAST: f64 = 190.0;
 
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -102,7 +102,7 @@ pub struct ValueCloud {
     fixed: Fixed,
     values: Rc<RefCell<Vec<CloudValue>>>,
     animation: Rc<RefCell<AnimationState>>,
-    animation_source: Rc<RefCell<Option<glib::SourceId>>>,
+    animation_active: Rc<Cell<bool>>,
 }
 
 impl ValueCloud {
@@ -116,13 +116,13 @@ impl ValueCloud {
             arrangement: ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, update_period),
             tags: Vec::new(),
         }));
-        let animation_source = Rc::new(RefCell::new(None));
+        let animation_active = Rc::new(Cell::new(false));
 
         ValueCloud {
             fixed,
             values,
             animation,
-            animation_source,
+            animation_active,
         }
     }
 
@@ -140,24 +140,24 @@ impl ValueCloud {
     }
 
     fn start_animation_if_needed(&self) {
-        if self.animation_source.borrow().is_some()
-            || !self.animation.borrow().arrangement.is_animating()
-        {
+        if self.animation_active.get() || !self.animation.borrow().arrangement.is_animating() {
             return;
         }
 
-        let weak_fixed = self.fixed.downgrade();
+        self.animation_active.set(true);
         let animation_state = Rc::clone(&self.animation);
-        let animation_source = Rc::clone(&self.animation_source);
-        let mut last_frame = Instant::now();
-        let source = glib::timeout_add_local(Duration::from_millis(16), move || {
-            let Some(fixed) = weak_fixed.upgrade() else {
-                animation_source.borrow_mut().take();
-                return glib::ControlFlow::Break;
-            };
-            let now = Instant::now();
-            let elapsed = now.duration_since(last_frame);
-            last_frame = now;
+        let animation_active = Rc::clone(&self.animation_active);
+        let started_at = Instant::now();
+        let last_frame_time = Cell::new(None);
+        self.fixed.add_tick_callback(move |fixed, frame_clock| {
+            let frame_time = frame_clock.frame_time();
+            let elapsed = last_frame_time.get().map_or_else(
+                || started_at.elapsed(),
+                |last_frame_time| {
+                    Duration::from_micros(frame_time.saturating_sub(last_frame_time).max(0) as u64)
+                },
+            );
+            last_frame_time.set(Some(frame_time));
             let mut state = animation_state.borrow_mut();
             let positions = state.arrangement.advance(elapsed);
             let positions: HashMap<_, _> = positions
@@ -166,17 +166,16 @@ impl ValueCloud {
                 .collect();
             for tag in &state.tags {
                 if let Some((center, radius)) = positions.get(&tag.id) {
-                    tag.render(&fixed, *center, *radius);
+                    tag.render(fixed, *center, *radius);
                 }
             }
             if state.arrangement.is_animating() {
                 glib::ControlFlow::Continue
             } else {
-                animation_source.borrow_mut().take();
+                animation_active.set(false);
                 glib::ControlFlow::Break
             }
         });
-        *self.animation_source.borrow_mut() = Some(source);
     }
 
     fn render(&self) {
