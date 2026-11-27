@@ -29,6 +29,14 @@ fn pango_size(font_size: f64) -> i32 {
     (font_size * 2.0).round() as i32 * 512
 }
 
+fn perimeter_scale(radius: f64, perimeter_radius: f64) -> f64 {
+    if perimeter_radius <= f64::EPSILON {
+        1.0
+    } else {
+        (radius / perimeter_radius).max(0.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudValue {
     pub label: String,
@@ -71,13 +79,7 @@ struct CloudTag {
 
 impl CloudTag {
     fn render(&self, fixed: &Fixed, center: Point, radius: f64) {
-        let target_content_radius = (self.perimeter_radius - TAG_PERIMETER_PADDING).max(0.0);
-        let content_radius = (radius - TAG_PERIMETER_PADDING).max(0.0);
-        let scale = if target_content_radius <= f64::EPSILON {
-            1.0
-        } else {
-            (content_radius / target_content_radius).max(0.0)
-        };
+        let scale = perimeter_scale(radius, self.perimeter_radius);
         let name_size = pango_size(self.name_font_size * scale);
         if self.last_name_size.get() != Some(name_size) {
             self.name_label.set_markup(&format!(
@@ -520,6 +522,15 @@ mod tests {
         assert_eq!(pango_size(10.0), 10 * 1024);
         assert_eq!(pango_size(10.24), pango_size(10.0));
         assert_eq!(pango_size(10.26), 10 * 1024 + 512);
+    }
+
+    #[test]
+    fn label_scale_matches_particle_perimeter_scale() {
+        let radius = 30.0;
+        let perimeter_radius = 60.0;
+        let scale = perimeter_scale(radius, perimeter_radius);
+        assert_eq!(scale, 0.5);
+        assert_eq!(perimeter_radius * scale, radius);
     }
 
     #[test]
