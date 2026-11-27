@@ -102,6 +102,7 @@ pub struct ValueCloud {
     fixed: Fixed,
     values: Rc<RefCell<Vec<CloudValue>>>,
     animation: Rc<RefCell<AnimationState>>,
+    animation_source: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl ValueCloud {
@@ -115,12 +116,43 @@ impl ValueCloud {
             arrangement: ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, update_period),
             tags: Vec::new(),
         }));
+        let animation_source = Rc::new(RefCell::new(None));
 
-        let weak_fixed = fixed.downgrade();
-        let animation_state = Rc::clone(&animation);
+        ValueCloud {
+            fixed,
+            values,
+            animation,
+            animation_source,
+        }
+    }
+
+    pub fn area(&self) -> &Fixed {
+        &self.fixed
+    }
+
+    pub fn set_values(&self, values: Vec<CloudValue>) {
+        if *self.values.borrow() == values {
+            return;
+        }
+        *self.values.borrow_mut() = values;
+        self.render();
+        self.start_animation_if_needed();
+    }
+
+    fn start_animation_if_needed(&self) {
+        if self.animation_source.borrow().is_some()
+            || !self.animation.borrow().arrangement.is_animating()
+        {
+            return;
+        }
+
+        let weak_fixed = self.fixed.downgrade();
+        let animation_state = Rc::clone(&self.animation);
+        let animation_source = Rc::clone(&self.animation_source);
         let mut last_frame = Instant::now();
-        glib::timeout_add_local(Duration::from_millis(16), move || {
+        let source = glib::timeout_add_local(Duration::from_millis(16), move || {
             let Some(fixed) = weak_fixed.upgrade() else {
+                animation_source.borrow_mut().take();
                 return glib::ControlFlow::Break;
             };
             let now = Instant::now();
@@ -137,23 +169,14 @@ impl ValueCloud {
                     tag.render(&fixed, *center, *radius);
                 }
             }
-            glib::ControlFlow::Continue
+            if state.arrangement.is_animating() {
+                glib::ControlFlow::Continue
+            } else {
+                animation_source.borrow_mut().take();
+                glib::ControlFlow::Break
+            }
         });
-
-        ValueCloud {
-            fixed,
-            values,
-            animation,
-        }
-    }
-
-    pub fn area(&self) -> &Fixed {
-        &self.fixed
-    }
-
-    pub fn set_values(&self, values: Vec<CloudValue>) {
-        *self.values.borrow_mut() = values;
-        self.render();
+        *self.animation_source.borrow_mut() = Some(source);
     }
 
     fn render(&self) {
