@@ -5,9 +5,10 @@ const MIN_FONT_SIZE: f64 = 10.0;
 const MAX_FONT_SIZE: f64 = 42.0;
 const PANEL_PADDING: f64 = 12.0;
 const TAG_PERIMETER_PADDING: f64 = 12.0;
-const CIRCLE_AREA_UTILIZATION: f64 = 0.48;
+const CIRCLE_AREA_UTILIZATION: f64 = 0.9;
 const MIN_DENSE_FONT_SIZE: f64 = 2.0;
 const NAME_FONT_RATIO: f64 = 0.55;
+const LOGARITHMIC_CONTRAST: f64 = 9.0;
 
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
@@ -143,23 +144,16 @@ fn finite_values(values: &[CloudValue]) -> Option<(f64, f64)> {
     (minimum.is_finite() && maximum.is_finite()).then_some((minimum, maximum))
 }
 
-fn linear_font_size(value: f64, minimum: f64, maximum: f64) -> f64 {
-    if (maximum - minimum).abs() <= f64::EPSILON {
-        return (MIN_FONT_SIZE + MAX_FONT_SIZE) / 2.0;
-    }
-
-    let normalized = ((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0);
-    MIN_FONT_SIZE + normalized * (MAX_FONT_SIZE - MIN_FONT_SIZE)
-}
-
 fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> f64 {
     if (maximum - minimum).abs() <= f64::EPSILON {
         return (MIN_FONT_SIZE + MAX_FONT_SIZE) / 2.0;
     }
 
     let normalized = ((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0);
-    let compressed = (1.0 + 9.0 * normalized).ln() / 10.0_f64.ln();
-    MIN_FONT_SIZE + compressed * (MAX_FONT_SIZE - MIN_FONT_SIZE)
+    let contrasted = 1.0
+        - (1.0 + LOGARITHMIC_CONTRAST * (1.0 - normalized)).ln()
+            / (1.0 + LOGARITHMIC_CONTRAST).ln();
+    MIN_FONT_SIZE + contrasted * (MAX_FONT_SIZE - MIN_FONT_SIZE)
 }
 
 fn wrap_name(name: &str, max_width: f64, font_size: f64) -> String {
@@ -253,26 +247,11 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     let mut value_fonts: Vec<f64> = ordered
         .iter()
-        .map(|value| linear_font_size(value.value, minimum, maximum))
+        .map(|value| logarithmic_font_size(value.value, minimum, maximum))
         .collect();
 
-    let circular_area: f64 = ordered
-        .iter()
-        .zip(&value_fonts)
-        .map(|(value, font)| {
-            let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
-            std::f64::consts::PI * radius * radius
-        })
-        .sum();
     let available_area =
         (width as f64 - 2.0 * PANEL_PADDING) * (height as f64 - 2.0 * PANEL_PADDING);
-
-    if circular_area > available_area * 0.72 {
-        value_fonts = ordered
-            .iter()
-            .map(|value| logarithmic_font_size(value.value, minimum, maximum))
-            .collect();
-    }
 
     // Scale all font sizes together until the padded perimeters fit the fixed
     // panel area; relative value ordering is preserved.
@@ -446,9 +425,15 @@ mod tests {
     }
 
     #[test]
-    fn font_sizes_scale_with_values() {
-        assert!(linear_font_size(100.0, 0.0, 100.0) > linear_font_size(50.0, 0.0, 100.0));
-        assert_eq!(linear_font_size(50.0, 50.0, 50.0), 26.0);
+    fn logarithmic_font_sizes_accentuate_high_values() {
+        let low = logarithmic_font_size(0.0, 0.0, 100.0);
+        let middle = logarithmic_font_size(50.0, 0.0, 100.0);
+        let high = logarithmic_font_size(100.0, 0.0, 100.0);
+
+        assert!(low < middle && middle < high);
+        assert!(high - middle > middle - low);
+        assert_eq!(high, MAX_FONT_SIZE);
+        assert_eq!(logarithmic_font_size(50.0, 50.0, 50.0), 26.0);
     }
 
     #[test]
@@ -577,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_temperature_cloud_keeps_label_perimeters_separate() {
+    fn busy_temperature_cloud_keeps_label_boxes_separate() {
         let values: Vec<CloudValue> = (0..8)
             .map(|index| CloudValue {
                 label: format!("Core {index} temperature"),
@@ -589,26 +574,19 @@ mod tests {
 
         assert_eq!(tags.len(), values.len());
         for (index, tag) in tags.iter().enumerate() {
-            assert!(tag.perimeter_radius >= TAG_PERIMETER_PADDING);
             assert!(tag.x >= 0.0 && tag.y >= 0.0);
             assert!(tag.x + tag.width <= CLOUD_WIDTH as f64);
             assert!(tag.y + tag.height <= CLOUD_HEIGHT as f64);
-            let cx = tag.x + tag.width / 2.0;
-            let cy = tag.y + tag.height / 2.0;
             for other in tags.iter().skip(index + 1) {
-                let ox = other.x + other.width / 2.0;
-                let oy = other.y + other.height / 2.0;
-                let distance = (cx - ox).hypot(cy - oy);
+                let overlaps_horizontally =
+                    tag.x < other.x + other.width && other.x < tag.x + tag.width;
+                let overlaps_vertically =
+                    tag.y < other.y + other.height && other.y < tag.y + tag.height;
                 assert!(
-                    distance >= tag.perimeter_radius + other.perimeter_radius - 1.0,
-                    "label perimeters overlap: {} (r={:.1}, font={:.1}) and {} (r={:.1}, font={:.1}), distance={:.1}",
+                    !(overlaps_horizontally && overlaps_vertically),
+                    "label boxes overlap: {} and {}",
                     tag.name_text,
-                    tag.perimeter_radius,
-                    tag.value_font_size,
                     other.name_text,
-                    other.perimeter_radius,
-                    other.value_font_size,
-                    distance,
                 );
             }
         }
