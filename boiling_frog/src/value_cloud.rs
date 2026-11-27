@@ -8,7 +8,7 @@ const TAG_PERIMETER_PADDING: f64 = 10.2;
 const CIRCLE_AREA_UTILIZATION: f64 = 0.9;
 const MIN_DENSE_FONT_SIZE: f64 = 2.0;
 const NAME_FONT_RATIO: f64 = 0.55;
-const LOGARITHMIC_CONTRAST: f64 = 9.0;
+const LOGARITHMIC_CONTRAST: f64 = 190.0;
 
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
