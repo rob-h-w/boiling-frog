@@ -55,8 +55,42 @@ pub struct PlacedTag {
 struct CloudTag {
     id: String,
     widget: GtkBox,
+    name_label: Label,
+    value_label: Label,
+    name_text: String,
+    value_text: String,
     width: f64,
     height: f64,
+    name_font_size: f64,
+    value_font_size: f64,
+    perimeter_radius: f64,
+}
+
+impl CloudTag {
+    fn render(&self, fixed: &Fixed, center: Point, radius: f64) {
+        let target_content_radius = (self.perimeter_radius - TAG_PERIMETER_PADDING).max(0.0);
+        let content_radius = (radius - TAG_PERIMETER_PADDING).max(0.0);
+        let scale = if target_content_radius <= f64::EPSILON {
+            1.0
+        } else {
+            (content_radius / target_content_radius).max(0.0)
+        };
+        self.name_label.set_markup(&format!(
+            "<span size=\"{}\" weight=\"bold\">{}</span>",
+            pango_size(self.name_font_size * scale),
+            escape_markup(&self.name_text)
+        ));
+        self.value_label.set_markup(&format!(
+            "<span size=\"{}\" weight=\"bold\">{}</span>",
+            pango_size(self.value_font_size * scale),
+            escape_markup(&self.value_text)
+        ));
+        fixed.move_(
+            &self.widget,
+            center.x - self.width * scale / 2.0,
+            center.y - self.height * scale / 2.0,
+        );
+    }
 }
 
 struct AnimationState {
@@ -96,15 +130,11 @@ impl ValueCloud {
             let positions = state.arrangement.advance(elapsed);
             let positions: HashMap<_, _> = positions
                 .into_iter()
-                .map(|position| (position.id, position.center))
+                .map(|position| (position.id, (position.center, position.radius)))
                 .collect();
             for tag in &state.tags {
-                if let Some(center) = positions.get(&tag.id) {
-                    fixed.move_(
-                        &tag.widget,
-                        center.x - tag.width / 2.0,
-                        center.y - tag.height / 2.0,
-                    );
+                if let Some((center, radius)) = positions.get(&tag.id) {
+                    tag.render(&fixed, *center, *radius);
                 }
             }
             glib::ControlFlow::Continue
@@ -163,7 +193,7 @@ impl ValueCloud {
             .arrangement
             .positions()
             .into_iter()
-            .map(|position| (position.id, position.center))
+            .map(|position| (position.id, (position.center, position.radius)))
             .collect();
         animation.tags.clear();
 
@@ -180,39 +210,39 @@ impl ValueCloud {
                 .wrap(true)
                 .justify(Justification::Center)
                 .build();
-            name.set_markup(&format!(
-                "<span size=\"{}\" weight=\"bold\">{}</span>",
-                pango_size(tag.name_font_size),
-                escape_markup(&tag.name_text)
-            ));
+            name.set_text(&tag.name_text);
 
             let value = Label::builder()
                 .use_markup(true)
                 .justify(Justification::Center)
                 .build();
-            value.set_markup(&format!(
-                "<span size=\"{}\" weight=\"bold\">{}</span>",
-                pango_size(tag.value_font_size),
-                escape_markup(&tag.value_text)
-            ));
+            value.set_text(&tag.value_text);
 
             tag_box.append(&name);
             tag_box.append(&value);
-            let center = positions.get(&tag.id).copied().unwrap_or(Point {
-                x: tag.x + tag.width / 2.0,
-                y: tag.y + tag.height / 2.0,
-            });
-            self.fixed.put(
-                &tag_box,
-                center.x - tag.width / 2.0,
-                center.y - tag.height / 2.0,
-            );
-            animation.tags.push(CloudTag {
+            let (center, radius) = positions.get(&tag.id).copied().unwrap_or((
+                Point {
+                    x: tag.x + tag.width / 2.0,
+                    y: tag.y + tag.height / 2.0,
+                },
+                tag.perimeter_radius,
+            ));
+            self.fixed.put(&tag_box, center.x, center.y);
+            let cloud_tag = CloudTag {
                 id: tag.id,
                 widget: tag_box,
+                name_label: name,
+                value_label: value,
+                name_text: tag.name_text,
+                value_text: tag.value_text,
                 width: tag.width,
                 height: tag.height,
-            });
+                name_font_size: tag.name_font_size,
+                value_font_size: tag.value_font_size,
+                perimeter_radius: tag.perimeter_radius,
+            };
+            cloud_tag.render(&self.fixed, center, radius);
+            animation.tags.push(cloud_tag);
         }
     }
 }
