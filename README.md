@@ -61,9 +61,10 @@ cargo build --release
 perf stat -d -- env BOILING_FROG_PERF_SCENARIO=1 BOILING_FROG_PROFILE_FRAMES=1 ./target/release/boiling_frog
 ```
 
-The scenario alternates fixed temperature and fan readings once per sensor
-period. Leave it running for at least 30 seconds, then close its window to end
-the measurement. `perf stat` reports process CPU time, cycles, instructions,
+The scenario shifts fixed temperature and fan readings up or down once per
+sensor period, reversing direction every four periods (2 s) so the values keep
+moving under the UI's 2 s moving average. Leave it running for at least 30
+seconds, then close its window to end the measurement. `perf stat` reports process CPU time, cycles, instructions,
 and context switches. Divide task-clock by elapsed wall time to estimate the
 number of CPU cores consumed (for example, `0.7 s / 1 s` is about 70% of one
 core). The optional frame diagnostic reports animation tick frequency and

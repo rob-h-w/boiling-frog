@@ -25,24 +25,11 @@ fn sensors(count: usize) -> Vec<CloudValue> {
 }
 
 fn specs(values: &[CloudValue]) -> Vec<ParticleSpec> {
-    let minimum = values
-        .iter()
-        .map(|value| value.value)
-        .fold(f64::INFINITY, f64::min);
-    let maximum = values
-        .iter()
-        .map(|value| value.value)
-        .fold(f64::NEG_INFINITY, f64::max);
     layout_cloud(values, CLOUD_WIDTH, CLOUD_HEIGHT)
         .into_iter()
         .map(|tag| ParticleSpec {
             id: tag.id,
             radius: tag.perimeter_radius,
-            vertical_priority: if maximum == minimum {
-                0.5
-            } else {
-                (tag.value - minimum) / (maximum - minimum)
-            },
         })
         .collect()
 }
