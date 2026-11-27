@@ -139,6 +139,12 @@ impl ParticleArrangement {
             .collect()
     }
 
+    pub fn position_at(&self, index: usize) -> Option<(Point, f64)> {
+        self.particles
+            .get(index)
+            .map(|particle| (particle.center, particle.radius))
+    }
+
     pub fn is_animating(&self) -> bool {
         self.particles.iter().any(|particle| {
             !particle.remaining_time.is_zero()
@@ -191,9 +197,15 @@ impl ParticleArrangement {
         }
     }
 
+    #[cfg(test)]
     pub fn advance(&mut self, elapsed: Duration) -> Vec<ParticlePosition> {
+        self.advance_in_place(elapsed);
+        self.positions()
+    }
+
+    pub fn advance_in_place(&mut self, elapsed: Duration) {
         if elapsed.is_zero() {
-            return self.positions();
+            return;
         }
 
         for particle in &mut self.particles {
@@ -300,7 +312,6 @@ impl ParticleArrangement {
             }
         }
         self.resolve_overlaps();
-        self.positions()
     }
 
     fn resolve_overlaps(&mut self) {
@@ -809,6 +820,23 @@ mod tests {
         let many = many_frames.positions()[0].center;
         assert!((one.x - many.x).abs() < 1.0e-4);
         assert!((one.y - many.y).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn in_place_advancement_matches_collecting_positions() {
+        let targets = [spec("a", 16.0, 0.3), spec("b", 12.0, 0.7)];
+        let mut in_place = arrangement();
+        let mut collecting = arrangement();
+        in_place.set_targets(&targets);
+        collecting.set_targets(&targets);
+        let targets = [spec("a", 14.0, 0.8), spec("b", 18.0, 0.2)];
+        in_place.set_targets(&targets);
+        collecting.set_targets(&targets);
+
+        in_place.advance_in_place(Duration::from_millis(125));
+        let collected = collecting.advance(Duration::from_millis(125));
+
+        assert_eq!(in_place.positions(), collected);
     }
 
     #[test]
