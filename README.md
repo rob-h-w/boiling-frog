@@ -49,9 +49,9 @@ cargo bench --package boiling_frog --bench performance
 `make check` runs formatting, workspace tests, and strict Clippy; `make benchmark`
 runs the isolated release-mode layout and particle-transition benchmarks. The
 benchmark reports the median time per operation over five rounds for ordinary
-and dense layouts and a 30-tick particle transition. Compare results on the
-same machine and build/toolchain; these microbenchmarks do not include GTK or
-the system sensor poller.
+and dense layouts, a 30-tick particle transition, and reapplying unchanged
+particle targets. Compare results on the same machine and build/toolchain;
+these microbenchmarks do not include GTK or the system sensor poller.
 
 For end-to-end Linux profiling, build and launch the deterministic changing-data
 scenario:
@@ -70,19 +70,41 @@ core). The optional frame diagnostic reports animation tick frequency and
 average/maximum tick callback work every five seconds; it measures CPU-side
 animation work, not compositor or display-presentation time.
 
-To find where a regression spends CPU time, use a sampled call-stack profile:
+To inspect a call graph, run the profiler and GUI as your normal desktop user
+(do not run the app under `sudo`). This temporarily lowers
+`perf_event_paranoid`, saves its current value, and restores it when recording
+ends or the shell is interrupted. Run the whole block in one terminal:
 
 ```bash
-perf record -g --call-graph dwarf -o perf.data -- env BOILING_FROG_PERF_SCENARIO=1 ./target/release/boiling_frog
-perf report -i perf.data
+CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_PROFILE_RELEASE_STRIP=none cargo build --release
+old_perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid)
+printf 'Saving kernel.perf_event_paranoid=%s\n' "$old_perf_event_paranoid"
+restore_perf_event_paranoid() {
+    trap - EXIT HUP INT TERM
+    sudo sysctl -w "kernel.perf_event_paranoid=$old_perf_event_paranoid"
+}
+trap restore_perf_event_paranoid EXIT HUP INT TERM
+sudo sysctl -w kernel.perf_event_paranoid=0
+perf record -g --call-graph dwarf,16384 -o perf.data -- env BOILING_FROG_PERF_SCENARIO=1 ./target/release/boiling_frog
+restore_perf_event_paranoid
+perf report -i perf.data --demangle
 ```
 
-Close the app to finish recording. Profiling permissions and symbols depend on
-the Linux distribution and build configuration. When evaluating a change,
-record the revision, toolchain, machine, scenario, and measured interval; compare
-against the same scenario rather than treating one machine's absolute CPU
-percentage as a universal threshold. Re-run the checks and benchmarks above
-after performance-sensitive changes.
+Keep the performance window open for 30–60 seconds, then close it; `perf record`
+finishes when the application exits. The saved sysctl value is restored before
+`perf report` opens. The shell trap also restores it if recording is interrupted
+with Ctrl-C. The build includes DWARF symbols while retaining release
+optimizations; do not rebuild the executable between recording and reporting,
+or its build ID may no longer match the sample data. `perf report` provides an
+interactive call graph; use its symbol list and call chains to locate hot
+functions. Kernel frames may remain unresolved due to `kptr_restrict` or missing
+kernel symbols, without preventing user-space Rust symbols from resolving.
+
+Profiling permissions and system-library symbols still depend on the Linux
+distribution. When evaluating a change, record the revision, toolchain, machine,
+scenario, and measured interval; compare against the same scenario rather than
+treating one machine's absolute CPU percentage as a universal threshold.
+Re-run the checks and benchmarks above after performance-sensitive changes.
 
 ### Un/Installation
 

@@ -15,6 +15,10 @@ pub struct Point {
 }
 
 impl Point {
+    fn length_squared(self) -> f64 {
+        self.x * self.x + self.y * self.y
+    }
+
     fn length(self) -> f64 {
         self.x.hypot(self.y)
     }
@@ -61,6 +65,7 @@ struct Particle {
     target_radius: f64,
     radius_elapsed: Duration,
     distance_at_frame_start: f64,
+    distance_squared_at_frame_start: f64,
     is_moving: bool,
 }
 
@@ -69,6 +74,7 @@ pub struct ParticleArrangement {
     height: f64,
     update_period: Duration,
     particles: Vec<Particle>,
+    target_specs: Vec<ParticleSpec>,
 }
 
 impl ParticleArrangement {
@@ -78,6 +84,7 @@ impl ParticleArrangement {
             height: height.max(1) as f64,
             update_period,
             particles: Vec::new(),
+            target_specs: Vec::new(),
         }
     }
 
@@ -107,6 +114,9 @@ impl ParticleArrangement {
     }
 
     pub fn set_targets(&mut self, specs: &[ParticleSpec]) {
+        if self.target_specs == specs {
+            return;
+        }
         let Some(targets) = layout_targets(specs, self.width as i32, self.height as i32) else {
             return;
         };
@@ -125,6 +135,11 @@ impl ParticleArrangement {
                 let center = previous_particle.map_or(target, |particle| particle.center);
                 let radius = previous_particle.map_or(spec.radius, |particle| particle.radius);
                 let radius_changed = (radius - spec.radius).abs() > COLLISION_EPSILON;
+                let center_offset = Point {
+                    x: center.x - self.width / 2.0,
+                    y: center.y - self.height / 2.0,
+                };
+                let distance_squared_at_frame_start = center_offset.length_squared();
                 Particle {
                     id: spec.id.clone(),
                     center,
@@ -136,13 +151,13 @@ impl ParticleArrangement {
                     } else {
                         self.update_period
                     },
-                    distance_at_frame_start: (center.x - self.width / 2.0)
-                        .hypot(center.y - self.height / 2.0),
+                    distance_at_frame_start: distance_squared_at_frame_start.sqrt(),
+                    distance_squared_at_frame_start,
                     is_moving: membership_changed
                         || previous_particle.map_or_else(
                             || {
-                                (center.x - self.width / 2.0).hypot(center.y - self.height / 2.0)
-                                    > COLLISION_EPSILON
+                                distance_squared_at_frame_start
+                                    > COLLISION_EPSILON * COLLISION_EPSILON
                             },
                             |particle| particle.is_moving || radius_changed,
                         ),
@@ -150,6 +165,7 @@ impl ParticleArrangement {
             })
             .collect();
         self.resolve_overlaps();
+        self.target_specs = specs.to_vec();
     }
 
     #[cfg(test)]
@@ -168,8 +184,12 @@ impl ParticleArrangement {
             y: self.height / 2.0,
         };
         for particle in &mut self.particles {
-            particle.distance_at_frame_start =
-                (center.x - particle.center.x).hypot(center.y - particle.center.y);
+            let to_center = Point {
+                x: center.x - particle.center.x,
+                y: center.y - particle.center.y,
+            };
+            particle.distance_squared_at_frame_start = to_center.length_squared();
+            particle.distance_at_frame_start = particle.distance_squared_at_frame_start.sqrt();
             particle.radius_elapsed = particle
                 .radius_elapsed
                 .saturating_add(elapsed)
@@ -214,10 +234,12 @@ impl ParticleArrangement {
         }
         self.resolve_overlaps();
         for particle in &mut self.particles {
-            let distance_to_center =
-                (center.x - particle.center.x).hypot(center.y - particle.center.y);
+            let distance_squared_to_center =
+                (center.x - particle.center.x).powi(2) + (center.y - particle.center.y).powi(2);
+            let minimum_inward_distance =
+                (particle.distance_at_frame_start - MOTION_EPSILON).max(0.0);
             particle.is_moving =
-                particle.distance_at_frame_start - distance_to_center > MOTION_EPSILON;
+                distance_squared_to_center < minimum_inward_distance * minimum_inward_distance;
         }
     }
 
@@ -230,12 +252,15 @@ impl ParticleArrangement {
                         x: self.particles[right].center.x - self.particles[left].center.x,
                         y: self.particles[right].center.y - self.particles[left].center.y,
                     };
-                    let distance = delta.length();
                     let desired = self.particles[left].radius + self.particles[right].radius;
-                    if distance >= desired - COLLISION_EPSILON {
+                    let minimum_distance = desired - COLLISION_EPSILON;
+                    if minimum_distance <= 0.0
+                        || delta.length_squared() >= minimum_distance * minimum_distance
+                    {
                         continue;
                     }
                     had_overlap = true;
+                    let distance = delta.length();
                     let normal = if distance <= COLLISION_EPSILON {
                         let angle = (left * 37 + right * 17) as f64 * 0.618;
                         Point {
@@ -302,8 +327,12 @@ pub fn layout_targets(specs: &[ParticleSpec], width: i32, height: i32) -> Option
                 y: (preferred.y + angle.sin() * radial_distance).clamp(min_y, max_y),
             };
             if placed.iter().all(|(other_center, other_radius)| {
-                (point.x - other_center.x).hypot(point.y - other_center.y)
-                    >= spec.radius + other_radius - COLLISION_EPSILON
+                let min_distance = spec.radius + other_radius - COLLISION_EPSILON;
+                let delta = Point {
+                    x: point.x - other_center.x,
+                    y: point.y - other_center.y,
+                };
+                min_distance <= 0.0 || delta.length_squared() >= min_distance * min_distance
             }) {
                 candidate = Some(point);
                 break;
@@ -472,6 +501,8 @@ mod tests {
             radius_elapsed: Duration::from_millis(500),
             distance_at_frame_start: (center.x - arrangement.width / 2.0)
                 .hypot(center.y - arrangement.height / 2.0),
+            distance_squared_at_frame_start: (center.x - arrangement.width / 2.0).powi(2)
+                + (center.y - arrangement.height / 2.0).powi(2),
             is_moving: true,
         });
     }
@@ -582,6 +613,27 @@ mod tests {
         assert!((middle - 15.0).abs() < 1.0e-4);
         assert!(late > middle && late < 20.0);
         assert_eq!(end, 20.0);
+    }
+
+    #[test]
+    fn reapplying_unchanged_targets_does_not_restart_radius_easing() {
+        let target = [spec("a", 20.0, 0.5)];
+        let mut repeated = arrangement();
+        let mut uninterrupted = arrangement();
+        for cloud in [&mut repeated, &mut uninterrupted] {
+            cloud.set_targets(&[spec("a", 10.0, 0.5)]);
+            cloud.set_targets(&target);
+            cloud.advance(Duration::from_millis(100));
+        }
+
+        repeated.set_targets(&target);
+        repeated.advance(Duration::from_millis(100));
+        uninterrupted.advance(Duration::from_millis(100));
+
+        assert_eq!(
+            repeated.positions()[0].radius,
+            uninterrupted.positions()[0].radius
+        );
     }
 
     #[test]

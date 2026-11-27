@@ -95,4 +95,11 @@ fn main() {
         }
         black_box(arrangement);
     });
+    let mut stable_arrangement =
+        ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, Duration::from_millis(500));
+    stable_arrangement.set_targets(&particle_specs);
+    measure("unchanged_particle_targets_8_sensors", 1_000, || {
+        stable_arrangement.set_targets(black_box(&particle_specs));
+        black_box(stable_arrangement.position_at(0));
+    });
 }
