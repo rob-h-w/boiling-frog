@@ -4,7 +4,7 @@ pub const CLOUD_HEIGHT: i32 = 240;
 const MIN_FONT_SIZE: f64 = 10.0;
 const MAX_FONT_SIZE: f64 = 42.0;
 const PANEL_PADDING: f64 = 12.0;
-const TAG_PERIMETER_PADDING: f64 = 12.0;
+const TAG_PERIMETER_PADDING: f64 = 10.2;
 const CIRCLE_AREA_UTILIZATION: f64 = 0.9;
 const MIN_DENSE_FONT_SIZE: f64 = 2.0;
 const NAME_FONT_RATIO: f64 = 0.55;
@@ -471,6 +471,14 @@ mod tests {
         assert!(high - middle > middle - low);
         assert_eq!(high, MAX_FONT_SIZE);
         assert_eq!(logarithmic_font_size(50.0, 50.0, 50.0), 26.0);
+    }
+
+    #[test]
+    fn tag_perimeter_padding_is_reduced_by_fifteen_percent() {
+        let (_, _, _, width, height, radius, _) = tag_geometry(&value("sensor", 50.0), 20.0, 360);
+        let geometric_radius = (width * width / 4.0 + height * height / 4.0).sqrt();
+
+        assert!((radius - geometric_radius - 10.2).abs() < 1.0e-10);
     }
 
     #[test]
