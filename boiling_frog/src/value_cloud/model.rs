@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::particle_arrangement::{ParticleArrangement, ParticleSpec, Point};
 
 use super::layout::{
-    CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, NAME_FONT_RATIO, PlacedTag, layout_cloud,
+    CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, NAME_FONT_RATIO, PlacedTag, format_value, layout_cloud,
 };
 use super::smoothing::{GeometrySmoother, SecondOrderChannel, ValueSmoother};
 
@@ -85,43 +85,78 @@ impl CloudModel {
 
     pub(super) fn advance(&mut self, elapsed: Duration) {
         let dt = elapsed.as_secs_f64();
-        let mut values_moved = false;
         if dt > 0.0 {
             let Self {
                 keys,
                 values,
                 channels,
-                last_layout_values,
                 ..
             } = self;
-            for (index, (key, value)) in keys.iter().zip(values.iter_mut()).enumerate() {
+            for (key, value) in keys.iter().zip(values.iter_mut()) {
                 if let Some(channel) = channels.get_mut(key) {
                     channel.integrate(dt);
                     value.value = channel.value();
                 }
-                if last_layout_values
-                    .get(index)
-                    .is_none_or(|previous| (value.value - previous).abs() > 1.0e-9)
-                {
-                    values_moved = true;
-                }
             }
         }
         self.arrangement.advance_in_place(elapsed);
-        // Only redo the layout (and trigger redraws) when a characteristic
-        // actually moved; once settled, ticks do no layout work at all.
-        let fonts_moving = self
-            .font_channels
-            .values()
-            .any(|channel| !channel.settled());
-        if values_moved || fonts_moving || self.last_layout_values.len() != self.values.len() {
-            self.relayout();
+        // Per-tick work is cheap: fold the integrated channels into the
+        // cached layout (including the reported value text) and re-smooth
+        // the geometry. The expensive packing layout only runs on updates
+        // (set_values -> relayout).
+        // Only fold channels into the layout while something is actually
+        // moving; once settled, ticks do no work at all (and the arrangement
+        // is allowed to settle too).
+        let moving = self.channels.values().any(|c| !c.settled())
+            || self.font_channels.values().any(|c| !c.settled());
+        if dt > 0.0 && moving {
+            self.apply_channels();
         }
         if dt > 0.0 {
             for channel in self.font_channels.values_mut() {
                 channel.integrate(dt);
             }
         }
+    }
+
+    /// Cheap per-tick update: fold the integrated font channels into the
+    /// cached layout, smooth the geometry, and retarget the arrangement.
+    fn apply_channels(&mut self) {
+        let Self {
+            channels,
+            font_channels,
+            geometry_smoother,
+            arrangement,
+            placed_tags,
+            ..
+        } = self;
+        let mut seen = HashSet::with_capacity(placed_tags.len());
+        for tag in placed_tags.iter_mut() {
+            seen.insert(tag.id.clone());
+            if let Some(channel) = font_channels.get_mut(&tag.id) {
+                tag.value_font_size = channel.value();
+                tag.name_font_size = tag.value_font_size * NAME_FONT_RATIO;
+            }
+            // Keep the reported value/text evolving continuously per tick.
+            if let Some((base, _)) = tag.id.rsplit_once('\0') {
+                let key = base.to_string();
+                if let Some(channel) = channels.get(&key) {
+                    tag.value = channel.value();
+                    let units = base.rsplit_once('\0').map(|(_, u)| u).unwrap_or("");
+                    tag.value_text = format_value(channel.value(), units);
+                }
+            }
+        }
+        font_channels.retain(|id, _| seen.contains(id));
+        geometry_smoother.smooth(placed_tags);
+        let specs: Vec<_> = placed_tags
+            .iter()
+            .map(|tag| ParticleSpec {
+                id: tag.id.clone(),
+                radius: tag.perimeter_radius,
+            })
+            .collect();
+        arrangement.set_targets(&specs);
     }
 
     fn relayout(&mut self) {

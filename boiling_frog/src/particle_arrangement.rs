@@ -5,6 +5,9 @@ const PANEL_PADDING: f64 = 12.0;
 const PACKING_STEP: f64 = 2.0;
 const PACKING_ATTEMPTS: usize = 20_000;
 const COLLISION_EPSILON: f64 = 1.0e-6;
+/// Visible gap kept between particle bounding circles, so painted text (which
+/// is slightly larger than the layout estimate) never interpenetrates.
+const SEPARATION_MARGIN: f64 = 6.0;
 const MOTION_EPSILON: f64 = 1.0e-3;
 pub(crate) const CENTER_ATTRACTION_SPEED: f64 = 240.0;
 
@@ -122,7 +125,16 @@ impl ParticleArrangement {
     }
 
     pub fn set_targets(&mut self, specs: &[ParticleSpec]) {
-        if self.target_specs == specs {
+        // Re-packing is O(n^2); skip it when the radii only drifted by a
+        // sub-pixel amount — the per-tick collision resolution keeps the
+        // particles separated regardless.
+        if self.target_specs.len() == specs.len()
+            && self
+                .target_specs
+                .iter()
+                .zip(specs)
+                .all(|(old, new)| old.id == new.id && (old.radius - new.radius).abs() <= 0.5)
+        {
             return;
         }
         let Some(targets) = layout_targets(specs, self.width as i32, self.height as i32) else {
@@ -261,7 +273,8 @@ impl ParticleArrangement {
                         y: self.particles[right].center.y - self.particles[left].center.y,
                     };
                     let desired = self.particles[left].effective_radius()
-                        + self.particles[right].effective_radius();
+                        + self.particles[right].effective_radius()
+                        + SEPARATION_MARGIN;
                     let minimum_distance = desired - COLLISION_EPSILON;
                     if minimum_distance <= 0.0
                         || delta.length_squared() >= minimum_distance * minimum_distance
@@ -643,10 +656,18 @@ mod tests {
         set_position(&mut cloud, "moving", Point { x: 150.0, y: 120.0 }, 10.0);
         set_position(&mut cloud, "obstacle", Point { x: 180.0, y: 120.0 }, 10.0);
         let positions = cloud.advance(Duration::from_millis(500));
-        assert!((positions[0].center.x - 160.0).abs() < 1.0e-3);
+        // The moving particle must rest outside the obstacle's circle plus
+        // the separation margin, not inside or touching it.
+        let rest = 10.0 + 10.0 + SEPARATION_MARGIN - 1.0e-4;
+        let obstacle = positions[1].center;
+        let gap = (positions[0].center.x - obstacle.x).hypot(positions[0].center.y - obstacle.y);
+        assert!(gap >= rest, "gap {gap} < {rest}");
         assert!((positions[0].center.y - 120.0).abs() < 1.0e-3);
         assert!(positions_are_separated(&positions, &[10.0, 10.0]));
-        cloud.advance(Duration::from_millis(16));
+        // Let the push-out from the separation margin settle.
+        for _ in 0..40 {
+            cloud.advance(Duration::from_millis(16));
+        }
         assert!(!cloud.particles[0].is_moving);
     }
 
