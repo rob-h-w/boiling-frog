@@ -31,7 +31,8 @@ const APP_ID: &str = "com.robwilliamson.boiling_frog";
 const EXPERIMENT_APP_ID: &str = "com.robwilliamson.boiling_frog.experiment";
 
 fn main() -> glib::ExitCode {
-    let experiment_mode = std::env::var_os("BOILING_FROG_EXPERIMENT").is_some();
+    let experiment_mode = std::env::var_os("BOILING_FROG_EXPERIMENT").is_some()
+        || std::env::var_os("BOILING_FROG_PERF_SCENARIO").is_some();
     let application_id = if experiment_mode {
         EXPERIMENT_APP_ID
     } else {

@@ -28,6 +28,21 @@ build:
 	cargo build
 	cargo build --release
 
+test:
+	cargo test --workspace
+
+check:
+	cargo fmt --all -- --check
+	cargo test --workspace
+	cargo clippy --workspace --all-targets -- -D warnings
+
+benchmark:
+	cargo bench --package boiling_frog --bench performance
+
+profile:
+	cargo build --release
+	perf stat -d -- env BOILING_FROG_PERF_SCENARIO=1 BOILING_FROG_PROFILE_FRAMES=1 ./target/release/$(app)
+
 install: do_install refresh
 do_install:
 	$(INSTALL_PROGRAM) "./target/release/$(app)" "$(app_destination)"
