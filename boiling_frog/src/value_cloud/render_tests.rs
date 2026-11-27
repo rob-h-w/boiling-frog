@@ -5,7 +5,6 @@
 //! touched from a single test thread.
 
 use super::*;
-use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Once;
