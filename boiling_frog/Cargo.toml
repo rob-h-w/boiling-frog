@@ -8,3 +8,7 @@ futures = "0.3.31"
 glib = "0.22.10"
 gtk = { version = "0.11.5", package = "gtk4" }
 boiling_frog_sysinfo = { path = "../boiling_frog_sysinfo" }
+
+[[bench]]
+name = "performance"
+harness = false

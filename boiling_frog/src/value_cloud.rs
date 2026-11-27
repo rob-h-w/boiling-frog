@@ -146,6 +146,7 @@ pub struct ValueCloud {
     animation: Rc<RefCell<AnimationState>>,
     animation_active: Rc<Cell<bool>>,
     update_period: Duration,
+    profile_frames: bool,
 }
 
 impl ValueCloud {
@@ -167,6 +168,7 @@ impl ValueCloud {
             animation,
             animation_active,
             update_period,
+            profile_frames: std::env::var_os("BOILING_FROG_PROFILE_FRAMES").is_some(),
         }
     }
 
@@ -217,7 +219,10 @@ impl ValueCloud {
         let animation_active = Rc::clone(&self.animation_active);
         let started_at = Instant::now();
         let last_frame_time = Cell::new(None);
+        let profile_frames = self.profile_frames;
+        let profile_state = RefCell::new((Instant::now(), 0_u64, Duration::ZERO, Duration::ZERO));
         self.fixed.add_tick_callback(move |fixed, frame_clock| {
+            let work_started_at = profile_frames.then(Instant::now);
             let frame_time = frame_clock.frame_time();
             let elapsed = last_frame_time.get().map_or_else(
                 || started_at.elapsed(),
@@ -246,6 +251,23 @@ impl ValueCloud {
             for (index, tag) in state.tags.iter().enumerate() {
                 if let Some((center, radius)) = state.arrangement.position_at(index) {
                     tag.render(fixed, center, radius);
+                }
+            }
+            if let Some(work_started_at) = work_started_at {
+                let work = work_started_at.elapsed();
+                let mut profile = profile_state.borrow_mut();
+                profile.1 += 1;
+                profile.2 += work;
+                profile.3 = profile.3.max(work);
+                let report_elapsed = profile.0.elapsed();
+                if report_elapsed >= Duration::from_secs(5) {
+                    eprintln!(
+                        "value-cloud animation: {:.1} ticks/s, {:.3} ms average tick work, {:.3} ms max tick work",
+                        profile.1 as f64 / report_elapsed.as_secs_f64(),
+                        profile.2.as_secs_f64() * 1_000.0 / profile.1 as f64,
+                        profile.3.as_secs_f64() * 1_000.0
+                    );
+                    *profile = (Instant::now(), 0, Duration::ZERO, Duration::ZERO);
                 }
             }
             let value_transition_active = state

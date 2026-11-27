@@ -36,19 +36,37 @@ fn build_error_path_ui(app: &Application, message: &str) -> ApplicationWindow {
 }
 
 fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericError> {
-    let engine = Engine::new()?;
-    let experiment_mode = std::env::var_os("BOILING_FROG_EXPERIMENT").is_some();
+    let performance_scenario = std::env::var_os("BOILING_FROG_PERF_SCENARIO").is_some();
+    let experiment_mode =
+        performance_scenario || std::env::var_os("BOILING_FROG_EXPERIMENT").is_some();
+    let engine = if experiment_mode {
+        None
+    } else {
+        Some(Engine::new()?)
+    };
     let (sender, mut receiver) = futures::channel::mpsc::unbounded::<()>();
-    engine.set_on_update(std::sync::Arc::new(move || {
-        let _ = sender.unbounded_send(());
-    }));
+    if let Some(engine) = &engine {
+        engine.set_on_update(std::sync::Arc::new(move || {
+            let _ = sender.unbounded_send(());
+        }));
+    }
 
     let temperature_cloud = ValueCloud::new(DEFAULT_POLL_INTERVAL);
-    temperature_cloud.set_values(temperature_values(&engine, experiment_mode));
+    temperature_cloud.set_values(
+        engine
+            .as_ref()
+            .map_or_else(experimental_temperature_values, |engine| {
+                temperature_values(engine, false)
+            }),
+    );
     let temperature_frame = build_sensor_panel("Temperatures", &temperature_cloud);
 
     let fan_cloud = ValueCloud::new(DEFAULT_POLL_INTERVAL);
-    fan_cloud.set_values(fan_values(&engine, experiment_mode));
+    fan_cloud.set_values(
+        engine
+            .as_ref()
+            .map_or_else(experimental_fan_values, |engine| fan_values(engine, false)),
+    );
     let fan_frame = build_sensor_panel("Fan Speeds", &fan_cloud);
 
     let metrics = crate::set_margins!(Box::builder(), MARGIN)
@@ -60,18 +78,44 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
     let container = Box::builder().orientation(Vertical).build();
     container.append(&metrics);
 
-    glib::MainContext::default().spawn_local(async move {
-        while receiver.next().await.is_some() {
-            fan_cloud.set_values(fan_values(&engine, experiment_mode));
-            temperature_cloud.set_values(temperature_values(&engine, experiment_mode));
-        }
-    });
+    if performance_scenario {
+        drop(receiver);
+        glib::MainContext::default().spawn_local(async move {
+            let mut tick = 0_u64;
+            loop {
+                glib::timeout_future(DEFAULT_POLL_INTERVAL).await;
+                tick += 1;
+                fan_cloud.set_values(performance_values(experimental_fan_values(), tick));
+                temperature_cloud
+                    .set_values(performance_values(experimental_temperature_values(), tick));
+            }
+        });
+    } else if experiment_mode {
+        drop(receiver);
+    } else if let Some(engine) = engine {
+        glib::MainContext::default().spawn_local(async move {
+            while receiver.next().await.is_some() {
+                fan_cloud.set_values(fan_values(&engine, false));
+                temperature_cloud.set_values(temperature_values(&engine, false));
+            }
+        });
+    }
 
     let window = make_window(app, &container);
-    if experiment_mode {
+    if performance_scenario {
+        window.set_title(Some("Boiling Frog - Performance Scenario"));
+    } else if experiment_mode {
         window.set_title(Some("Boiling Frog - ValueCloud Experiment"));
     }
     Ok(window)
+}
+
+fn performance_values(mut values: Vec<CloudValue>, tick: u64) -> Vec<CloudValue> {
+    let direction = if tick % 2 == 0 { 1.0 } else { -1.0 };
+    for (index, value) in values.iter_mut().enumerate() {
+        value.value += direction * (index + 1) as f64;
+    }
+    values
 }
 
 fn build_sensor_panel(title: &str, cloud: &ValueCloud) -> Frame {
@@ -245,5 +289,26 @@ mod tests {
         assert_eq!(values[0].label, "intake");
         assert_eq!(values[1].value, 2600.0);
         assert_eq!(values[1].units, "RPM");
+    }
+
+    #[test]
+    fn performance_scenario_alternates_deterministic_sensor_values() {
+        let initial = vec![
+            CloudValue {
+                label: "CPU".to_string(),
+                value: 40.0,
+                units: "°C".to_string(),
+            },
+            CloudValue {
+                label: "GPU".to_string(),
+                value: 50.0,
+                units: "°C".to_string(),
+            },
+        ];
+
+        assert_eq!(performance_values(initial.clone(), 1)[0].value, 39.0);
+        assert_eq!(performance_values(initial.clone(), 1)[1].value, 48.0);
+        assert_eq!(performance_values(initial.clone(), 2)[0].value, 41.0);
+        assert_eq!(performance_values(initial, 2)[1].value, 52.0);
     }
 }
