@@ -6,7 +6,7 @@ const PACKING_STEP: f64 = 2.0;
 const PACKING_ATTEMPTS: usize = 20_000;
 const COLLISION_EPSILON: f64 = 1.0e-6;
 const MOTION_EPSILON: f64 = 1.0e-3;
-const CENTER_ATTRACTION_SPEED: f64 = 240.0;
+pub(crate) const CENTER_ATTRACTION_SPEED: f64 = 240.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
@@ -41,11 +41,19 @@ fn eased_value(start: f64, target: f64, progress: f64) -> f64 {
     start + (target - start) * eased_progress
 }
 
+impl Particle {
+    /// The radius the particle currently occupies visually: while a radius
+    /// is easing towards its target, the target bounds the particle so that
+    /// no overlap can appear before the animation finishes.
+    fn effective_radius(&self) -> f64 {
+        self.radius.max(self.target_radius)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleSpec {
     pub id: String,
     pub radius: f64,
-    pub vertical_priority: f64,
 }
 
 #[cfg(test)]
@@ -227,7 +235,7 @@ impl ParticleArrangement {
             );
             self.particles[index].center = keep_inside(
                 next_center,
-                self.particles[index].radius,
+                self.particles[index].effective_radius(),
                 self.width,
                 self.height,
             );
@@ -252,7 +260,8 @@ impl ParticleArrangement {
                         x: self.particles[right].center.x - self.particles[left].center.x,
                         y: self.particles[right].center.y - self.particles[left].center.y,
                     };
-                    let desired = self.particles[left].radius + self.particles[right].radius;
+                    let desired = self.particles[left].effective_radius()
+                        + self.particles[right].effective_radius();
                     let minimum_distance = desired - COLLISION_EPSILON;
                     if minimum_distance <= 0.0
                         || delta.length_squared() >= minimum_distance * minimum_distance
@@ -281,7 +290,7 @@ impl ParticleArrangement {
                     for index in [left, right] {
                         self.particles[index].center = keep_inside(
                             self.particles[index].center,
-                            self.particles[index].radius,
+                            self.particles[index].effective_radius(),
                             self.width,
                             self.height,
                         );
@@ -313,11 +322,8 @@ pub fn layout_targets(specs: &[ParticleSpec], width: i32, height: i32) -> Option
             return None;
         }
 
-        let priority = spec.vertical_priority.clamp(0.0, 1.0);
-        let preferred = Point {
-            x: center.x,
-            y: center.y - (priority - 0.5) * height * 0.18,
-        };
+        // No notion of rank: every particle is placed relative to the centre.
+        let preferred = center;
         let mut candidate = None;
         for index in 0..PACKING_ATTEMPTS {
             let angle = index as f64 * 2.399963229728653;
@@ -381,7 +387,7 @@ fn slide_through_particles(
             x: center.x - other.center.x,
             y: center.y - other.center.y,
         };
-        let combined_radius = particles[index].radius + other.radius;
+        let combined_radius = particles[index].effective_radius() + other.effective_radius();
         let c = relative.dot(relative) - combined_radius * combined_radius;
         let a = remaining.dot(remaining);
         let b = 2.0 * relative.dot(remaining);
@@ -436,7 +442,8 @@ fn slide_through_particles(
         return center;
     }
 
-    let combined_radius = particles[index].radius + other.radius + COLLISION_EPSILON;
+    let combined_radius =
+        particles[index].effective_radius() + other.effective_radius() + COLLISION_EPSILON;
     let direction = (normal.x * tangent.y - normal.y * tangent.x).signum();
     let angle = direction * tangent_distance / combined_radius;
     let steps = (tangent_distance / 1.0).ceil().max(1.0) as usize;
@@ -452,10 +459,11 @@ fn slide_through_particles(
             x: other.center.x + rotated_normal.x * combined_radius,
             y: other.center.y + rotated_normal.y * combined_radius,
         };
-        if candidate.x < PANEL_PADDING + particles[index].radius
-            || candidate.x > width - PANEL_PADDING - particles[index].radius
-            || candidate.y < PANEL_PADDING + particles[index].radius
-            || candidate.y > height - PANEL_PADDING - particles[index].radius
+        let radius = particles[index].effective_radius();
+        if candidate.x < PANEL_PADDING + radius
+            || candidate.x > width - PANEL_PADDING - radius
+            || candidate.y < PANEL_PADDING + radius
+            || candidate.y > height - PANEL_PADDING - radius
         {
             break;
         }
@@ -479,11 +487,10 @@ fn slide_through_particles(
 mod tests {
     use super::*;
 
-    fn spec(id: &str, radius: f64, priority: f64) -> ParticleSpec {
+    fn spec(id: &str, radius: f64) -> ParticleSpec {
         ParticleSpec {
             id: id.to_string(),
             radius,
-            vertical_priority: priority,
         }
     }
 
@@ -524,13 +531,7 @@ mod tests {
     #[test]
     fn layout_places_circles_without_overlap_and_inside_panel() {
         let specs: Vec<_> = (0..12)
-            .map(|index| {
-                spec(
-                    &format!("sensor-{index}"),
-                    14.0 + index as f64,
-                    index as f64 / 11.0,
-                )
-            })
+            .map(|index| spec(&format!("sensor-{index}"), 14.0 + index as f64))
             .collect();
         let positions = layout_targets(&specs, 360, 240).unwrap();
         let public: Vec<_> = specs
@@ -554,7 +555,7 @@ mod tests {
 
     #[test]
     fn layout_returns_none_when_the_panel_cannot_contain_a_particle() {
-        assert!(layout_targets(&[spec("large", 200.0, 0.5)], 360, 240).is_none());
+        assert!(layout_targets(&[spec("large", 200.0)], 360, 240).is_none());
     }
 
     #[test]
@@ -599,8 +600,8 @@ mod tests {
     #[test]
     fn radius_scaling_eases_in_and_out() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[spec("a", 10.0, 0.5)]);
-        cloud.set_targets(&[spec("a", 20.0, 0.5)]);
+        cloud.set_targets(&[spec("a", 10.0)]);
+        cloud.set_targets(&[spec("a", 20.0)]);
 
         let start = cloud.positions()[0].radius;
         let early = cloud.advance(Duration::from_millis(100))[0].radius;
@@ -617,11 +618,11 @@ mod tests {
 
     #[test]
     fn reapplying_unchanged_targets_does_not_restart_radius_easing() {
-        let target = [spec("a", 20.0, 0.5)];
+        let target = [spec("a", 20.0)];
         let mut repeated = arrangement();
         let mut uninterrupted = arrangement();
         for cloud in [&mut repeated, &mut uninterrupted] {
-            cloud.set_targets(&[spec("a", 10.0, 0.5)]);
+            cloud.set_targets(&[spec("a", 10.0)]);
             cloud.set_targets(&target);
             cloud.advance(Duration::from_millis(100));
         }
@@ -702,14 +703,14 @@ mod tests {
     #[test]
     fn target_updates_keep_existing_particle_positions() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[spec("a", 12.0, 0.5), spec("b", 12.0, 0.5)]);
+        cloud.set_targets(&[spec("a", 12.0), spec("b", 12.0)]);
         cloud.advance(Duration::from_millis(100));
         let before: HashMap<_, _> = cloud
             .positions()
             .into_iter()
             .map(|position| (position.id, position.center))
             .collect();
-        cloud.set_targets(&[spec("b", 12.0, 0.5), spec("a", 12.0, 0.0)]);
+        cloud.set_targets(&[spec("b", 12.0), spec("a", 12.0)]);
         for position in cloud.positions() {
             assert_eq!(Some(&position.center), before.get(&position.id));
         }
@@ -731,17 +732,9 @@ mod tests {
     #[test]
     fn growing_radii_are_separated_before_the_new_layout_is_shown() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[
-            spec("a", 10.0, 0.3),
-            spec("b", 10.0, 0.7),
-            spec("c", 10.0, 0.5),
-        ]);
+        cloud.set_targets(&[spec("a", 10.0), spec("b", 10.0), spec("c", 10.0)]);
         cloud.advance(Duration::from_millis(100));
-        cloud.set_targets(&[
-            spec("a", 22.0, 0.3),
-            spec("b", 22.0, 0.7),
-            spec("c", 22.0, 0.5),
-        ]);
+        cloud.set_targets(&[spec("a", 22.0), spec("b", 22.0), spec("c", 22.0)]);
 
         assert!(
             cloud
@@ -764,17 +757,9 @@ mod tests {
     #[test]
     fn shrinking_radii_and_particle_positions_animate_together() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[
-            spec("a", 22.0, 0.3),
-            spec("b", 22.0, 0.7),
-            spec("c", 22.0, 0.5),
-        ]);
+        cloud.set_targets(&[spec("a", 22.0), spec("b", 22.0), spec("c", 22.0)]);
         cloud.advance(Duration::from_millis(500));
-        cloud.set_targets(&[
-            spec("a", 10.0, 0.3),
-            spec("b", 10.0, 0.7),
-            spec("c", 10.0, 0.5),
-        ]);
+        cloud.set_targets(&[spec("a", 10.0), spec("b", 10.0), spec("c", 10.0)]);
 
         assert!(
             cloud
@@ -800,7 +785,7 @@ mod tests {
         let specs: Vec<_> = ids
             .iter()
             .enumerate()
-            .map(|(index, id)| spec(id, 13.0, index as f64 / 5.0))
+            .map(|(index, id)| spec(id, 13.0 + index as f64))
             .collect();
         cloud.set_targets(&specs);
 
@@ -808,8 +793,7 @@ mod tests {
             let mut retargeted = specs.clone();
             let particle_count = retargeted.len();
             for (index, item) in retargeted.iter_mut().enumerate() {
-                item.vertical_priority = ((index * 5 + update * 3) % particle_count) as f64
-                    / (particle_count - 1) as f64;
+                item.radius = 13.0 + ((index * 5 + update * 3) % particle_count) as f64;
             }
             cloud.set_targets(&retargeted);
             for _ in 0..20 {
@@ -847,10 +831,55 @@ mod tests {
     }
 
     #[test]
+    fn growing_a_particle_to_half_the_pane_never_overlaps_its_neighbour() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("big", 20.0), spec("small", 20.0)]);
+        for _ in 0..30 {
+            cloud.advance(Duration::from_millis(16));
+        }
+        // The large particle grows to nearly half the pane while both keep
+        // being attracted to the centre.
+        cloud.set_targets(&[spec("big", 108.0), spec("small", 30.0)]);
+        for tick in 0..600 {
+            let positions = cloud.advance(Duration::from_millis(16));
+            let radii: Vec<f64> = cloud.particles.iter().map(|p| p.radius).collect();
+            assert!(
+                positions_are_separated(&positions, &radii),
+                "overlap at tick {tick}: {positions:?} radii {radii:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_particle_never_ends_up_inside_a_large_one() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("big", 80.0), spec("small", 20.0)]);
+        let positions = cloud.positions();
+        assert!(
+            positions_are_separated(&positions, &[80.0, 20.0]),
+            "particles overlap at initialization: {positions:?}"
+        );
+        // The large particle grows to nearly half the pane while animating.
+        cloud.set_targets(&[spec("big", 105.0), spec("small", 20.0)]);
+        for tick in 0..240 {
+            let positions = cloud.advance(Duration::from_millis(16));
+            let radii: Vec<f64> = cloud
+                .particles
+                .iter()
+                .map(|particle| particle.radius)
+                .collect();
+            assert!(
+                positions_are_separated(&positions, &radii),
+                "particles overlapped during animation at tick {tick}: {positions:?} radii {radii:?}"
+            );
+        }
+    }
+
+    #[test]
     fn removed_particles_disappear_and_new_particles_are_added() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[spec("old", 12.0, 0.5)]);
-        cloud.set_targets(&[spec("new", 12.0, 0.5)]);
+        cloud.set_targets(&[spec("old", 12.0)]);
+        cloud.set_targets(&[spec("new", 12.0)]);
         let positions = cloud.positions();
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0].id, "new");
@@ -859,12 +888,8 @@ mod tests {
     #[test]
     fn adding_particles_to_a_moving_cloud_keeps_all_perimeters_separate() {
         let mut cloud = arrangement();
-        cloud.set_targets(&[spec("a", 16.0, 0.1), spec("b", 16.0, 0.9)]);
-        cloud.set_targets(&[
-            spec("a", 16.0, 0.9),
-            spec("b", 16.0, 0.1),
-            spec("c", 16.0, 0.5),
-        ]);
+        cloud.set_targets(&[spec("a", 16.0), spec("b", 16.0)]);
+        cloud.set_targets(&[spec("a", 16.0), spec("b", 16.0), spec("c", 16.0)]);
         let positions = cloud.positions();
         assert_eq!(positions.len(), 3);
         assert!(positions_are_separated(&positions, &[16.0, 16.0, 16.0]));
@@ -875,20 +900,13 @@ mod tests {
         for count in 2..=18 {
             let mut cloud = arrangement();
             let specs: Vec<_> = (0..count)
-                .map(|index| {
-                    spec(
-                        &format!("sensor-{index}"),
-                        5.0 + (index % 4) as f64,
-                        index as f64 / (count - 1).max(1) as f64,
-                    )
-                })
+                .map(|index| spec(&format!("sensor-{index}"), 5.0 + (index % 4) as f64))
                 .collect();
             cloud.set_targets(&specs);
             for frame in 0..10 {
                 let mut next = specs.clone();
                 for (index, item) in next.iter_mut().enumerate() {
-                    item.vertical_priority =
-                        ((index * 7 + frame * 3) % count) as f64 / (count - 1).max(1) as f64;
+                    item.radius = 5.0 + ((index * 7 + frame * 3) % count) as f64;
                 }
                 cloud.set_targets(&next);
                 for _ in 0..8 {
@@ -912,13 +930,7 @@ mod tests {
         for count in [2, 6, 12, 18] {
             let mut cloud = arrangement();
             let specs: Vec<_> = (0..count)
-                .map(|index| {
-                    spec(
-                        &format!("sensor-{index}"),
-                        10.0,
-                        index as f64 / (count - 1) as f64,
-                    )
-                })
+                .map(|index| spec(&format!("sensor-{index}"), 10.0))
                 .collect();
             cloud.set_targets(&specs);
 

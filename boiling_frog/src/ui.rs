@@ -111,7 +111,10 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
 }
 
 fn performance_values(mut values: Vec<CloudValue>, tick: u64) -> Vec<CloudValue> {
-    let direction = if tick % 2 == 0 { 1.0 } else { -1.0 };
+    // Reverse every four updates (2 s): alternating every update would be
+    // flattened to a constant by the value smoother's 2 s moving average and
+    // the animation would stop.
+    let direction = if (tick / 4) % 2 == 0 { 1.0 } else { -1.0 };
     for (index, value) in values.iter_mut().enumerate() {
         value.value += direction * (index + 1) as f64;
     }
@@ -306,9 +309,12 @@ mod tests {
             },
         ];
 
-        assert_eq!(performance_values(initial.clone(), 1)[0].value, 39.0);
-        assert_eq!(performance_values(initial.clone(), 1)[1].value, 48.0);
-        assert_eq!(performance_values(initial.clone(), 2)[0].value, 41.0);
-        assert_eq!(performance_values(initial, 2)[1].value, 52.0);
+        // Direction reverses every four updates so the 2 s moving average
+        // keeps moving instead of settling on a constant.
+        assert_eq!(performance_values(initial.clone(), 1)[0].value, 41.0);
+        assert_eq!(performance_values(initial.clone(), 1)[1].value, 52.0);
+        assert_eq!(performance_values(initial.clone(), 4)[0].value, 39.0);
+        assert_eq!(performance_values(initial.clone(), 5)[0].value, 39.0);
+        assert_eq!(performance_values(initial, 8)[1].value, 52.0);
     }
 }

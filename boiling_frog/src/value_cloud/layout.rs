@@ -11,7 +11,12 @@ const PANEL_PADDING: f64 = 12.0;
 const TAG_PERIMETER_PADDING: f64 = 10.2;
 const CIRCLE_AREA_UTILIZATION: f64 = 0.9;
 const MIN_DENSE_FONT_SIZE: f64 = 2.0;
-const NAME_FONT_RATIO: f64 = 0.55;
+pub(super) const NAME_FONT_RATIO: f64 = 0.55;
+/// Text is wrapped once at this fixed reference size, so the line breaks of
+/// a particle's name never change as its font size animates. Since all text
+/// scales uniformly with the font, the relative layout is static at any
+/// scale and only needs to be measured once per particle.
+const WRAP_REFERENCE_FONT: f64 = MAX_FONT_SIZE * NAME_FONT_RATIO;
 const LOGARITHMIC_CONTRAST: f64 = 190.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,8 +79,8 @@ fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> f64 {
     MIN_FONT_SIZE + contrasted * (MAX_FONT_SIZE - MIN_FONT_SIZE)
 }
 
-fn wrap_name(name: &str, max_width: f64, font_size: f64) -> String {
-    let maximum_chars = (max_width / (font_size * 0.58)).floor().max(1.0) as usize;
+fn wrap_name(name: &str, max_width: f64) -> String {
+    let maximum_chars = (max_width / (WRAP_REFERENCE_FONT * 0.58)).floor().max(1.0) as usize;
     if name.chars().count() <= maximum_chars {
         return name.to_string();
     }
@@ -124,7 +129,7 @@ fn tag_geometry(value: &CloudValue, value_font: f64, width: i32) -> TagGeometry 
     let name_font_size = value_font * NAME_FONT_RATIO;
     let value_text = format_value(value.value, &value.units);
     let max_text_width = width as f64 - 2.0 * PANEL_PADDING;
-    let name_text = wrap_name(&value.label, max_text_width, name_font_size);
+    let name_text = wrap_name(&value.label, max_text_width);
     let name_line_count = name_text.lines().count().max(1);
     let name_width = name_text
         .lines()
@@ -202,14 +207,9 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             .iter()
             .zip(&ordered)
             .zip(&ids)
-            .map(|((geometry, value), id)| ParticleSpec {
+            .map(|((geometry, _value), id)| ParticleSpec {
                 id: id.clone(),
                 radius: geometry.perimeter_radius,
-                vertical_priority: if (maximum - minimum).abs() <= f64::EPSILON {
-                    0.5
-                } else {
-                    ((value.value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
-                },
             })
             .collect();
         let packed = layout_targets(&specs, width, height);
@@ -352,6 +352,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn wrapped_name_is_fixed_at_the_reference_font_regardless_of_value() {
+        let label = "alpha beta gamma delta epsilon zeta eta theta iota";
+        // The same label must wrap identically no matter what font size its
+        // value implies.
+        let low = layout_cloud(
+            &[
+                CloudValue {
+                    label: label.to_string(),
+                    value: 20.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "Y".to_string(),
+                    value: 21.0,
+                    units: "°C".to_string(),
+                },
+            ],
+            CLOUD_WIDTH,
+            CLOUD_HEIGHT,
+        );
+        let high = layout_cloud(
+            &[
+                CloudValue {
+                    label: label.to_string(),
+                    value: 95.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "Y".to_string(),
+                    value: 20.0,
+                    units: "°C".to_string(),
+                },
+            ],
+            CLOUD_WIDTH,
+            CLOUD_HEIGHT,
+        );
+        let low_name = low
+            .iter()
+            .find(|t| t.name_text.contains("alpha"))
+            .unwrap()
+            .name_text
+            .clone();
+        let high_name = high
+            .iter()
+            .find(|t| t.name_text.contains("alpha"))
+            .unwrap()
+            .name_text
+            .clone();
+        assert_eq!(
+            low_name, high_name,
+            "wrapping changed with value-driven font size"
+        );
+        assert_eq!(
+            low_name,
+            wrap_name(label, CLOUD_WIDTH as f64 - 2.0 * PANEL_PADDING)
+        );
     }
 
     #[test]

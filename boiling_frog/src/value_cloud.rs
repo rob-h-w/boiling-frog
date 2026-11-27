@@ -1,20 +1,21 @@
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
+use gtk::{Box as GtkBox, Fixed, Orientation, Picture};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::particle_arrangement::{ParticleArrangement, ParticleSpec, Point};
-use layout::finite_value_range;
-use layout::layout_cloud;
+use crate::particle_arrangement::Point;
 
 mod layout;
-mod transition;
+mod model;
+#[cfg(test)]
+mod render_tests;
+mod smoothing;
 
 use layout::PlacedTag;
 pub use layout::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue};
-use transition::ReadingTransition;
+use model::CloudModel;
 
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -34,20 +35,35 @@ fn perimeter_scale(radius: f64, perimeter_radius: f64) -> f64 {
     }
 }
 
+/// Text is rendered once per content change into a paintable at this fixed
+/// base size, then scaled as a vector shape (via the picture's allocation);
+/// the text layout is never redone per tick, so the rendered size is
+/// continuous and no pango re-layout happens during animation.
+const BASE_FONT_SIZE: f64 = 32.0;
+
+/// The vector scale multiplier applied to text rendered at `BASE_FONT_SIZE`:
+/// exactly proportional to the animated font size and particle scale, with
+/// no half-point quantization.
+fn rendered_font_scale(font_size: f64, scale: f64) -> f64 {
+    font_size * scale / BASE_FONT_SIZE
+}
+
 struct CloudTag {
     id: String,
     widget: GtkBox,
-    name_label: Label,
-    value_label: Label,
+    name_picture: Picture,
+    value_picture: Picture,
     name_text: String,
     value_text: String,
+    base_name_size: Cell<(i32, i32)>,
+    base_value_size: Cell<(i32, i32)>,
     width: f64,
     height: f64,
     name_font_size: f64,
     value_font_size: f64,
     perimeter_radius: f64,
-    last_name_size: Cell<Option<i32>>,
-    last_value_size: Cell<Option<i32>>,
+    last_name_scale: Cell<Option<f64>>,
+    last_value_scale: Cell<Option<f64>>,
     last_center: Cell<Option<Point>>,
     last_scale: Cell<Option<f64>>,
 }
@@ -59,40 +75,73 @@ impl CloudTag {
             .halign(gtk::Align::Center)
             .valign(gtk::Align::Center)
             .build();
-        let name_label = Label::builder()
-            .wrap(true)
-            .justify(Justification::Center)
-            .build();
-        let value_label = Label::builder().justify(Justification::Center).build();
-        widget.append(&name_label);
-        widget.append(&value_label);
-        CloudTag {
+        let name_picture = Picture::new();
+        let value_picture = Picture::new();
+        widget.append(&name_picture);
+        widget.append(&value_picture);
+        let cloud_tag = CloudTag {
             id: tag.id.clone(),
             widget,
-            name_label,
-            value_label,
+            name_picture,
+            value_picture,
             name_text: tag.name_text.clone(),
             value_text: tag.value_text.clone(),
+            base_name_size: Cell::new((0, 0)),
+            base_value_size: Cell::new((0, 0)),
             width: tag.width,
             height: tag.height,
             name_font_size: tag.name_font_size,
             value_font_size: tag.value_font_size,
             perimeter_radius: tag.perimeter_radius,
-            last_name_size: Cell::new(None),
-            last_value_size: Cell::new(None),
+            last_name_scale: Cell::new(None),
+            last_value_scale: Cell::new(None),
             last_center: Cell::new(None),
             last_scale: Cell::new(None),
+        };
+        let mut cloud_tag = cloud_tag;
+        cloud_tag.set_name_text(tag.name_text.clone());
+        cloud_tag.set_value_text(tag.value_text.clone());
+        cloud_tag
+    }
+
+    /// Render the text once into a paintable at the fixed base size and
+    /// measure it exactly once.
+    fn render_text(picture: &Picture, widget: &GtkBox, text: &str) -> (i32, i32) {
+        let context = widget.pango_context();
+        let layout = gtk::pango::Layout::new(&context);
+        layout.set_markup(&format!(
+            "<span size=\"{}\" weight=\"bold\">{}</span>",
+            pango_size(BASE_FONT_SIZE),
+            escape_markup(text)
+        ));
+        let snapshot = gtk::Snapshot::new();
+        snapshot.append_layout(&layout, &widget.style_context().color());
+        if let Some(paintable) = snapshot.to_paintable(None) {
+            picture.set_paintable(Some(&paintable));
         }
+        layout.pixel_size()
+    }
+
+    fn set_name_text(&mut self, text: String) {
+        self.name_text = text;
+        let size = Self::render_text(&self.name_picture, &self.widget, &self.name_text);
+        self.base_name_size.set(size);
+        self.last_name_scale.set(None);
+    }
+
+    fn set_value_text(&mut self, text: String) {
+        self.value_text = text;
+        let size = Self::render_text(&self.value_picture, &self.widget, &self.value_text);
+        self.base_value_size.set(size);
+        self.last_value_scale.set(None);
     }
 
     fn update_layout(&mut self, tag: &PlacedTag) {
         if self.name_text != tag.name_text {
-            self.name_text.clone_from(&tag.name_text);
-            self.last_name_size.set(None);
+            self.set_name_text(tag.name_text.clone());
         }
         if self.value_text != tag.value_text {
-            self.value_text.clone_from(&tag.value_text);
-            self.last_value_size.set(None);
+            self.set_value_text(tag.value_text.clone());
         }
         if self.width != tag.width || self.height != tag.height {
             self.last_center.set(None);
@@ -106,21 +155,25 @@ impl CloudTag {
 
     fn render(&self, fixed: &Fixed, center: Point, radius: f64) {
         let scale = perimeter_scale(radius, self.perimeter_radius);
-        let name_size = pango_size(self.name_font_size * scale);
-        if self.last_name_size.get() != Some(name_size) {
-            self.name_label.set_markup(&format!(
-                "<span size=\"{name_size}\" weight=\"bold\">{}</span>",
-                escape_markup(&self.name_text)
-            ));
-            self.last_name_size.set(Some(name_size));
+        // Scale the rendered text as a vector shape by resizing the picture;
+        // the paintable's text layout is never touched here.
+        let name_scale = rendered_font_scale(self.name_font_size, scale);
+        if self.last_name_scale.get() != Some(name_scale) {
+            let (width, height) = self.base_name_size.get();
+            self.name_picture.set_size_request(
+                (width as f64 * name_scale).round() as i32,
+                (height as f64 * name_scale).round() as i32,
+            );
+            self.last_name_scale.set(Some(name_scale));
         }
-        let value_size = pango_size(self.value_font_size * scale);
-        if self.last_value_size.get() != Some(value_size) {
-            self.value_label.set_markup(&format!(
-                "<span size=\"{value_size}\" weight=\"bold\">{}</span>",
-                escape_markup(&self.value_text)
-            ));
-            self.last_value_size.set(Some(value_size));
+        let value_scale = rendered_font_scale(self.value_font_size, scale);
+        if self.last_value_scale.get() != Some(value_scale) {
+            let (width, height) = self.base_value_size.get();
+            self.value_picture.set_size_request(
+                (width as f64 * value_scale).round() as i32,
+                (height as f64 * value_scale).round() as i32,
+            );
+            self.last_value_scale.set(Some(value_scale));
         }
         if self.last_center.get() != Some(center) || self.last_scale.get() != Some(scale) {
             fixed.move_(
@@ -135,17 +188,14 @@ impl CloudTag {
 }
 
 struct AnimationState {
-    arrangement: ParticleArrangement,
+    model: CloudModel,
     tags: Vec<CloudTag>,
-    values: Vec<CloudValue>,
-    value_transition: Option<ReadingTransition>,
 }
 
 pub struct ValueCloud {
     fixed: Fixed,
     animation: Rc<RefCell<AnimationState>>,
     animation_active: Rc<Cell<bool>>,
-    update_period: Duration,
     profile_frames: bool,
 }
 
@@ -156,10 +206,8 @@ impl ValueCloud {
             .height_request(CLOUD_HEIGHT)
             .build();
         let animation = Rc::new(RefCell::new(AnimationState {
-            arrangement: ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, update_period),
+            model: CloudModel::new(update_period),
             tags: Vec::new(),
-            values: Vec::new(),
-            value_transition: None,
         }));
         let animation_active = Rc::new(Cell::new(false));
 
@@ -167,7 +215,6 @@ impl ValueCloud {
             fixed,
             animation,
             animation_active,
-            update_period,
             profile_frames: std::env::var_os("BOILING_FROG_PROFILE_FRAMES").is_some(),
         }
     }
@@ -178,25 +225,8 @@ impl ValueCloud {
 
     pub fn set_values(&self, values: Vec<CloudValue>) {
         let mut animation = self.animation.borrow_mut();
-        if let Some(transition) = animation.value_transition.as_mut() {
-            transition.retarget(values);
-            drop(animation);
-            self.start_animation_if_needed();
-            return;
-        }
-        if animation.values == values {
-            return;
-        }
-        if animation.values.is_empty() || self.update_period.is_zero() {
-            animation.values = values;
-            animation.update_layout(&self.fixed);
-        } else {
-            let transition =
-                ReadingTransition::new(animation.values.clone(), values, self.update_period);
-            animation.values = transition.current_values();
-            animation.value_transition = Some(transition);
-            animation.update_layout(&self.fixed);
-        }
+        animation.model.set_values(values);
+        animation.sync_widgets(&self.fixed);
         drop(animation);
         self.start_animation_if_needed();
     }
@@ -204,11 +234,7 @@ impl ValueCloud {
     fn start_animation_if_needed(&self) {
         let should_animate = {
             let animation = self.animation.borrow();
-            animation.arrangement.is_animating()
-                || animation
-                    .value_transition
-                    .as_ref()
-                    .is_some_and(|transition| !transition.is_complete())
+            animation.model.is_active()
         };
         if self.animation_active.get() || !should_animate {
             return;
@@ -232,27 +258,8 @@ impl ValueCloud {
             );
             last_frame_time.set(Some(frame_time));
             let mut state = animation_state.borrow_mut();
-            let transition_update = state
-                .value_transition
-                .as_mut()
-                .and_then(|transition| transition.advance(elapsed));
-            if let Some(values) = transition_update {
-                state.values = values;
-                state.update_layout(fixed);
-            }
-            if state
-                .value_transition
-                .as_ref()
-                .is_some_and(ReadingTransition::is_complete)
-            {
-                state.value_transition = None;
-            }
-            state.arrangement.advance_in_place(elapsed);
-            for (index, tag) in state.tags.iter().enumerate() {
-                if let Some((center, radius)) = state.arrangement.position_at(index) {
-                    tag.render(fixed, center, radius);
-                }
-            }
+            state.model.advance(elapsed);
+            state.sync_widgets(fixed);
             if let Some(work_started_at) = work_started_at {
                 let work = work_started_at.elapsed();
                 let mut profile = profile_state.borrow_mut();
@@ -270,11 +277,7 @@ impl ValueCloud {
                     *profile = (Instant::now(), 0, Duration::ZERO, Duration::ZERO);
                 }
             }
-            let value_transition_active = state
-                .value_transition
-                .as_ref()
-                .is_some_and(|transition| !transition.is_complete());
-            if state.arrangement.is_animating() || value_transition_active {
+            if state.model.is_active() {
                 glib::ControlFlow::Continue
             } else {
                 animation_active.set(false);
@@ -285,26 +288,11 @@ impl ValueCloud {
 }
 
 impl AnimationState {
-    fn update_layout(&mut self, fixed: &Fixed) {
-        let placed_tags = layout_cloud(&self.values, CLOUD_WIDTH, CLOUD_HEIGHT);
-        let value_range = finite_value_range(&self.values);
-        let specs: Vec<_> = placed_tags
-            .iter()
-            .map(|tag| ParticleSpec {
-                id: tag.id.clone(),
-                radius: tag.perimeter_radius,
-                vertical_priority: value_range.map_or(0.5, |(minimum, maximum)| {
-                    if (maximum - minimum).abs() <= f64::EPSILON {
-                        0.5
-                    } else {
-                        ((tag.value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
-                    }
-                }),
-            })
-            .collect();
-        self.arrangement.set_targets(&specs);
+    fn sync_widgets(&mut self, fixed: &Fixed) {
+        let AnimationState { model, tags } = self;
+        let placed_tags = model.placed_tags();
 
-        let mut tags_by_id: HashMap<_, _> = std::mem::take(&mut self.tags)
+        let mut tags_by_id: HashMap<_, _> = std::mem::take(tags)
             .into_iter()
             .map(|tag| (tag.id.clone(), tag))
             .collect();
@@ -315,17 +303,17 @@ impl AnimationState {
                 fixed.remove(&tag.widget);
             }
         }
-        let mut tags = Vec::with_capacity(placed_tags.len());
+        let mut next_tags = Vec::with_capacity(placed_tags.len());
 
-        for (index, tag) in placed_tags.into_iter().enumerate() {
+        for (index, tag) in placed_tags.iter().enumerate() {
             let mut cloud_tag = tags_by_id
                 .remove(&tag.id)
-                .unwrap_or_else(|| CloudTag::new(&tag));
-            cloud_tag.update_layout(&tag);
+                .unwrap_or_else(|| CloudTag::new(tag));
+            cloud_tag.update_layout(tag);
             if cloud_tag.widget.parent().is_none() {
                 fixed.put(&cloud_tag.widget, 0.0, 0.0);
             }
-            let (center, radius) = self.arrangement.position_at(index).unwrap_or((
+            let (center, radius) = model.position_at(index).unwrap_or((
                 Point {
                     x: tag.x + tag.width / 2.0,
                     y: tag.y + tag.height / 2.0,
@@ -333,9 +321,9 @@ impl AnimationState {
                 tag.perimeter_radius,
             ));
             cloud_tag.render(fixed, center, radius);
-            tags.push(cloud_tag);
+            next_tags.push(cloud_tag);
         }
-        self.tags = tags;
+        *tags = next_tags;
     }
 }
 
@@ -348,6 +336,20 @@ mod tests {
         assert_eq!(pango_size(10.0), 10 * 1024);
         assert_eq!(pango_size(10.24), pango_size(10.0));
         assert_eq!(pango_size(10.26), 10 * 1024 + 512);
+    }
+
+    #[test]
+    fn rendered_font_scale_is_exactly_proportional_to_font_and_particle_scale() {
+        // The vector scale applied to the once-rendered text must track the
+        // animated font size continuously — no half-point quantization.
+        let font = 21.13_f64;
+        for i in 0..200 {
+            let scale = 0.4 + i as f64 * 0.001;
+            assert_eq!(
+                rendered_font_scale(font, scale),
+                font * scale / BASE_FONT_SIZE
+            );
+        }
     }
 
     #[test]
