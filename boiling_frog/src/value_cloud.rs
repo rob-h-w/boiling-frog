@@ -13,7 +13,11 @@ const LOGARITHMIC_CONTRAST: f64 = 9.0;
 use gtk::prelude::*;
 use gtk::{Box as GtkBox, Fixed, Justification, Label, Orientation};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::particle_arrangement::{ParticleArrangement, ParticleSpec, Point};
 
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -34,6 +38,7 @@ pub struct CloudValue {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedTag {
+    pub id: String,
     pub value: f64,
     pub name_text: String,
     pub value_text: String,
@@ -47,28 +52,69 @@ pub struct PlacedTag {
     pub height: f64,
 }
 
-#[derive(Clone)]
-struct Particle {
-    cx: f64,
-    cy: f64,
-    vx: f64,
-    vy: f64,
-    radius: f64,
+struct CloudTag {
+    id: String,
+    widget: GtkBox,
+    width: f64,
+    height: f64,
+}
+
+struct AnimationState {
+    arrangement: ParticleArrangement,
+    tags: Vec<CloudTag>,
 }
 
 pub struct ValueCloud {
     fixed: Fixed,
     values: Rc<RefCell<Vec<CloudValue>>>,
+    animation: Rc<RefCell<AnimationState>>,
 }
 
 impl ValueCloud {
-    pub fn new() -> ValueCloud {
+    pub fn new(update_period: Duration) -> ValueCloud {
         let fixed = Fixed::builder()
             .width_request(CLOUD_WIDTH)
             .height_request(CLOUD_HEIGHT)
             .build();
         let values = Rc::new(RefCell::new(Vec::new()));
-        ValueCloud { fixed, values }
+        let animation = Rc::new(RefCell::new(AnimationState {
+            arrangement: ParticleArrangement::new(CLOUD_WIDTH, CLOUD_HEIGHT, update_period),
+            tags: Vec::new(),
+        }));
+
+        let weak_fixed = fixed.downgrade();
+        let animation_state = Rc::clone(&animation);
+        let mut last_frame = Instant::now();
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(fixed) = weak_fixed.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = Instant::now();
+            let elapsed = now.duration_since(last_frame);
+            last_frame = now;
+            let mut state = animation_state.borrow_mut();
+            let positions = state.arrangement.advance(elapsed);
+            let positions: HashMap<_, _> = positions
+                .into_iter()
+                .map(|position| (position.id, position.center))
+                .collect();
+            for tag in &state.tags {
+                if let Some(center) = positions.get(&tag.id) {
+                    fixed.move_(
+                        &tag.widget,
+                        center.x - tag.width / 2.0,
+                        center.y - tag.height / 2.0,
+                    );
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+
+        ValueCloud {
+            fixed,
+            values,
+            animation,
+        }
     }
 
     pub fn area(&self) -> &Fixed {
@@ -88,7 +134,40 @@ impl ValueCloud {
         }
 
         let values = self.values.borrow();
-        for tag in layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT) {
+        let placed_tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        let minimum = values
+            .iter()
+            .filter(|value| value.value.is_finite())
+            .map(|value| value.value)
+            .fold(f64::INFINITY, f64::min);
+        let maximum = values
+            .iter()
+            .filter(|value| value.value.is_finite())
+            .map(|value| value.value)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let specs: Vec<_> = placed_tags
+            .iter()
+            .map(|tag| ParticleSpec {
+                id: tag.id.clone(),
+                radius: tag.perimeter_radius,
+                vertical_priority: if (maximum - minimum).abs() <= f64::EPSILON {
+                    0.5
+                } else {
+                    ((tag.value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
+                },
+            })
+            .collect();
+        let mut animation = self.animation.borrow_mut();
+        animation.arrangement.set_targets(&specs);
+        let positions: HashMap<_, _> = animation
+            .arrangement
+            .positions()
+            .into_iter()
+            .map(|position| (position.id, position.center))
+            .collect();
+        animation.tags.clear();
+
+        for tag in placed_tags {
             let tag_box = GtkBox::builder()
                 .orientation(Orientation::Vertical)
                 .halign(gtk::Align::Center)
@@ -119,14 +198,22 @@ impl ValueCloud {
 
             tag_box.append(&name);
             tag_box.append(&value);
-            self.fixed.put(&tag_box, tag.x, tag.y);
+            let center = positions.get(&tag.id).copied().unwrap_or(Point {
+                x: tag.x + tag.width / 2.0,
+                y: tag.y + tag.height / 2.0,
+            });
+            self.fixed.put(
+                &tag_box,
+                center.x - tag.width / 2.0,
+                center.y - tag.height / 2.0,
+            );
+            animation.tags.push(CloudTag {
+                id: tag.id,
+                widget: tag_box,
+                width: tag.width,
+                height: tag.height,
+            });
         }
-    }
-}
-
-impl Default for ValueCloud {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -252,10 +339,19 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
 
     let available_area =
         (width as f64 - 2.0 * PANEL_PADDING) * (height as f64 - 2.0 * PANEL_PADDING);
+    let mut id_counts = HashMap::<String, usize>::new();
+    let ids: Vec<String> = ordered
+        .iter()
+        .map(|value| {
+            let base = format!("{}\0{}", value.label, value.units);
+            let count = id_counts.entry(base.clone()).or_default();
+            let id = format!("{base}\0{count}");
+            *count += 1;
+            id
+        })
+        .collect();
 
-    // Scale all font sizes together until the padded perimeters fit the fixed
-    // panel area; relative value ordering is preserved.
-    loop {
+    let targets = loop {
         let circular_area: f64 = ordered
             .iter()
             .zip(&value_fonts)
@@ -265,136 +361,47 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             })
             .sum();
         let lowest_font = value_fonts.iter().copied().fold(f64::INFINITY, f64::min);
+        let specs: Vec<_> = ordered
+            .iter()
+            .zip(value_fonts.iter())
+            .zip(&ids)
+            .map(|((value, font), id)| {
+                let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
+                let vertical_priority = if (maximum - minimum).abs() <= f64::EPSILON {
+                    0.5
+                } else {
+                    ((value.value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
+                };
+                ParticleSpec {
+                    id: id.clone(),
+                    radius,
+                    vertical_priority,
+                }
+            })
+            .collect();
+        let packed = crate::particle_arrangement::layout_targets(&specs, width, height);
         if circular_area <= available_area * CIRCLE_AREA_UTILIZATION
-            || lowest_font <= MIN_DENSE_FONT_SIZE
+            && let Some(targets) = packed
         {
-            break;
+            break targets;
+        }
+        if lowest_font <= MIN_DENSE_FONT_SIZE
+            && let Some(targets) = packed
+        {
+            break targets;
         }
         for font in &mut value_fonts {
-            *font = (*font * 0.88).max(MIN_DENSE_FONT_SIZE);
+            *font = (*font * 0.88).max(0.25);
         }
-    }
-
-    let mut particles = Vec::with_capacity(ordered.len());
-    for (index, (value, font)) in ordered.iter().zip(&value_fonts).enumerate() {
-        let (_, _, _, _, _, radius, _) = tag_geometry(value, *font, width);
-        let normalized = if (maximum - minimum).abs() <= f64::EPSILON {
-            0.5
-        } else {
-            ((value.value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
-        };
-        let angle = index as f64 * 2.399963229728653;
-        let ring = (index as f64).sqrt() * radius * 1.8;
-        particles.push(Particle {
-            cx: width as f64 / 2.0 + angle.cos() * ring,
-            cy: height as f64 / 2.0 + angle.sin() * ring - normalized * height as f64 * 0.12,
-            vx: 0.0,
-            vy: 0.0,
-            radius,
-        });
-    }
-
-    for _ in 0..1200 {
-        let mut forces = vec![(0.0_f64, 0.0_f64); particles.len()];
-
-        for left in 0..particles.len() {
-            for right in (left + 1)..particles.len() {
-                let dx = particles[right].cx - particles[left].cx;
-                let dy = particles[right].cy - particles[left].cy;
-                let distance = dx.hypot(dy).max(0.001);
-                let desired = particles[left].radius + particles[right].radius;
-                let spring = (distance - desired) * if distance < desired { 0.14 } else { 0.035 };
-                let fx = dx / distance * spring;
-                let fy = dy / distance * spring;
-                forces[left].0 -= fx;
-                forces[left].1 -= fy;
-                forces[right].0 += fx;
-                forces[right].1 += fy;
-            }
-        }
-
-        for index in 0..particles.len() {
-            let normalized = if (maximum - minimum).abs() <= f64::EPSILON {
-                0.5
-            } else {
-                ((ordered[index].value - minimum) / (maximum - minimum)).clamp(0.0, 1.0)
-            };
-            forces[index].1 -= normalized * 0.12;
-            forces[index].0 += (width as f64 / 2.0 - particles[index].cx) * 0.001;
-            forces[index].1 += (height as f64 / 2.0 - particles[index].cy) * 0.001;
-
-            particles[index].vx = (particles[index].vx + forces[index].0) * 0.78;
-            particles[index].vy = (particles[index].vy + forces[index].1) * 0.78;
-            particles[index].cx += particles[index].vx;
-            particles[index].cy += particles[index].vy;
-
-            let radius = particles[index].radius;
-            particles[index].cx = particles[index].cx.clamp(
-                PANEL_PADDING + radius,
-                (width as f64 - PANEL_PADDING - radius).max(PANEL_PADDING + radius),
-            );
-            particles[index].cy = particles[index].cy.clamp(
-                PANEL_PADDING + radius,
-                (height as f64 - PANEL_PADDING - radius).max(PANEL_PADDING + radius),
-            );
-        }
-    }
-
-    // Final circle-contact pass: preserve every tag's circular perimeter and
-    // separate only pairs whose perimeters currently overlap.
-    for pass in 0..3000 {
-        for left in 0..particles.len() {
-            for right in (left + 1)..particles.len() {
-                let dx = particles[right].cx - particles[left].cx;
-                let dy = particles[right].cy - particles[left].cy;
-                let mut distance = dx.hypot(dy);
-                let desired = particles[left].radius + particles[right].radius;
-                if distance >= desired {
-                    continue;
-                }
-
-                if distance < 0.001 {
-                    let angle = ((left * 37 + right * 17 + pass) as f64 * 0.618).cos();
-                    distance = 0.001;
-                    let dx = angle.cos();
-                    let dy = angle.sin();
-                    particles[left].cx -= dx * (desired - distance) * 0.5;
-                    particles[left].cy -= dy * (desired - distance) * 0.5;
-                    particles[right].cx += dx * (desired - distance) * 0.5;
-                    particles[right].cy += dy * (desired - distance) * 0.5;
-                    continue;
-                }
-
-                let overlap = (desired - distance) * 0.5;
-                let nx = dx / distance;
-                let ny = dy / distance;
-                particles[left].cx -= nx * overlap;
-                particles[left].cy -= ny * overlap;
-                particles[right].cx += nx * overlap;
-                particles[right].cy += ny * overlap;
-            }
-        }
-
-        for particle in &mut particles {
-            particle.cx = particle.cx.clamp(
-                PANEL_PADDING + particle.radius,
-                (width as f64 - PANEL_PADDING - particle.radius)
-                    .max(PANEL_PADDING + particle.radius),
-            );
-            particle.cy = particle.cy.clamp(
-                PANEL_PADDING + particle.radius,
-                (height as f64 - PANEL_PADDING - particle.radius)
-                    .max(PANEL_PADDING + particle.radius),
-            );
-        }
-    }
+    };
 
     let mut placed = Vec::with_capacity(ordered.len());
-    for (index, (value, font)) in ordered.iter().zip(value_fonts).enumerate() {
+    for (index, ((value, font), target)) in ordered.iter().zip(value_fonts).zip(targets).enumerate()
+    {
         let (name_text, value_text, name_font, tag_width, tag_height, radius, name_line_count) =
             tag_geometry(value, font, width);
-        let particle = &particles[index];
         placed.push(PlacedTag {
+            id: ids[index].clone(),
             value: value.value,
             name_text,
             value_text,
@@ -402,8 +409,8 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             name_line_count,
             value_font_size: font,
             perimeter_radius: radius,
-            x: particle.cx - tag_width / 2.0,
-            y: particle.cy - tag_height / 2.0,
+            x: target.x - tag_width / 2.0,
+            y: target.y - tag_height / 2.0,
             width: tag_width,
             height: tag_height,
         });

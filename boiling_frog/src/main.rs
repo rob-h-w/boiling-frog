@@ -24,13 +24,14 @@ use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Box, Frame, Label, Orientation, Widget};
 
 use boiling_frog_sysinfo::GenericError;
-use boiling_frog_sysinfo::engine::Engine;
+use boiling_frog_sysinfo::engine::{DEFAULT_POLL_INTERVAL, Engine};
 use boiling_frog_sysinfo::simple_types::{Fan, Temp};
 
 use crate::config::MARGIN;
 use crate::value_cloud::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, ValueCloud};
 
 mod config;
+mod particle_arrangement;
 mod ui_format;
 mod value_cloud;
 
@@ -99,7 +100,7 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         .label("Temperatures")
         .build();
 
-    let temperature_cloud = ValueCloud::new();
+    let temperature_cloud = ValueCloud::new(DEFAULT_POLL_INTERVAL);
     temperature_cloud.set_values(if experiment_mode {
         experimental_temperature_values()
     } else {
@@ -125,7 +126,7 @@ fn build_happy_path_ui(app: &Application) -> Result<ApplicationWindow, GenericEr
         .label("Fan Speeds")
         .build();
 
-    let fan_cloud = ValueCloud::new();
+    let fan_cloud = ValueCloud::new(DEFAULT_POLL_INTERVAL);
     fan_cloud.set_values(if experiment_mode {
         experimental_fan_values()
     } else {
