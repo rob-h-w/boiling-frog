@@ -1,22 +1,30 @@
+use super::cloud_model::particle_arrangement::{ParticleSpec, layout_targets};
 use std::collections::HashMap;
 
-use crate::particle_arrangement::{ParticleSpec, layout_targets};
+use crate::typed;
+use crate::value_cloud::cloud_model::types::*;
 
-pub const CLOUD_WIDTH: i32 = 360;
-pub const CLOUD_HEIGHT: i32 = 240;
+typed! { pub CLOUD_WIDTH: Pixels = 360 }
+typed! { pub CLOUD_HEIGHT: Pixels = 240 }
 
-const MIN_FONT_SIZE: f64 = 10.0;
-const MAX_FONT_SIZE: f64 = 42.0;
-const PANEL_PADDING: f64 = 12.0;
-const TAG_PERIMETER_PADDING: f64 = 10.2;
-const CIRCLE_AREA_UTILIZATION: f64 = 0.9;
-const MIN_DENSE_FONT_SIZE: f64 = 2.0;
-pub(super) const NAME_FONT_RATIO: f64 = 0.55;
+const MIN_CLOUD_DIMENSION: Pixels = CLOUD_WIDTH.min(CLOUD_HEIGHT);
+
+typed! { MIN_FONT_SIZE: Points = 10.0 }
+typed! { MAX_FONT_SIZE: Points = 42.0 }
+typed! { MIN_DENSE_FONT_SIZE: Points = 2.0 }
+
+typed! { PANEL_PADDING: Relative = 12.0/240.0 }
+typed! { TAG_PERIMETER_PADDING: Relative = 10.2/240.0 }
+typed! { CIRCLE_AREA_UTILIZATION: Relative = 0.9 }
+typed! { pub(super) NAME_FONT_RATIO: Relative = 0.55 }
+typed! { AVG_CHAR_WIDTH_EM: Relative = 0.58 }
+typed! { PX_PER_PT_AT_SCALE_1: Relative = 1.0 }
+
 /// Text is wrapped once at this fixed reference size, so the line breaks of
 /// a particle's name never change as its font size animates. Since all text
 /// scales uniformly with the font, the relative layout is static at any
 /// scale and only needs to be measured once per particle.
-const WRAP_REFERENCE_FONT: f64 = MAX_FONT_SIZE * NAME_FONT_RATIO;
+const WRAP_REFERENCE_FONT: Points = Points::new(MAX_FONT_SIZE.get() * NAME_FONT_RATIO.get());
 const LOGARITHMIC_CONTRAST: f64 = 190.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,25 +40,25 @@ pub struct PlacedTag {
     pub value: f64,
     pub name_text: String,
     pub value_text: String,
-    pub name_font_size: f64,
+    pub name_font_size: Points,
     pub name_line_count: usize,
-    pub value_font_size: f64,
-    pub perimeter_radius: f64,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
+    pub value_font_size: Points,
+    pub perimeter_radius: Fpixels,
+    pub x: Fpixels,
+    pub y: Fpixels,
+    pub width: Fpixels,
+    pub height: Fpixels,
 }
 
 #[derive(Clone, Debug)]
 struct TagGeometry {
     name_text: String,
     value_text: String,
-    name_font_size: f64,
+    name_font_size: Points,
     name_line_count: usize,
-    width: f64,
-    height: f64,
-    perimeter_radius: f64,
+    width: Fpixels,
+    height: Fpixels,
+    perimeter_radius: Fpixels,
 }
 
 pub(super) fn finite_value_range(values: &[CloudValue]) -> Option<(f64, f64)> {
@@ -67,20 +75,25 @@ pub(super) fn finite_value_range(values: &[CloudValue]) -> Option<(f64, f64)> {
     (minimum.is_finite() && maximum.is_finite()).then_some((minimum, maximum))
 }
 
-fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> f64 {
+/// Assumes the value range begins at 0.
+fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> Points {
     if (maximum - minimum).abs() <= f64::EPSILON {
-        return (MIN_FONT_SIZE + MAX_FONT_SIZE) / 2.0;
+        return (MIN_FONT_SIZE + MAX_FONT_SIZE) / Relative::new(2.0);
     }
 
     let normalized = ((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0);
     let contrasted = 1.0
         - (1.0 + LOGARITHMIC_CONTRAST * (1.0 - normalized)).ln()
             / (1.0 + LOGARITHMIC_CONTRAST).ln();
-    MIN_FONT_SIZE + contrasted * (MAX_FONT_SIZE - MIN_FONT_SIZE)
+    MIN_FONT_SIZE + (MAX_FONT_SIZE - MIN_FONT_SIZE) * Relative::new(contrasted)
 }
 
-fn wrap_name(name: &str, max_width: f64) -> String {
-    let maximum_chars = (max_width / (WRAP_REFERENCE_FONT * 0.58)).floor().max(1.0) as usize;
+fn wrap_name(name: &str, max_width: Fpixels) -> String {
+    let maximum_chars = (max_width
+        / (WRAP_REFERENCE_FONT.to_fpixels(PX_PER_PT_AT_SCALE_1) * AVG_CHAR_WIDTH_EM))
+        .get()
+        .floor()
+        .max(1.0) as usize;
     if name.chars().count() <= maximum_chars {
         return name.to_string();
     }
@@ -125,22 +138,35 @@ pub(super) fn format_value(value: f64, units: &str) -> String {
     }
 }
 
-fn tag_geometry(value: &CloudValue, value_font: f64, width: i32) -> TagGeometry {
-    let name_font_size = value_font * NAME_FONT_RATIO;
+fn tag_geometry(value: &CloudValue, value_font: Points, width: Pixels) -> TagGeometry {
+    let name_font_points = value_font * NAME_FONT_RATIO;
+    let name_font_size = name_font_points;
+    let value_font_size = value_font;
     let value_text = format_value(value.value, &value.units);
-    let max_text_width = width as f64 - 2.0 * PANEL_PADDING;
+    let max_text_width =
+        width.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
     let name_text = wrap_name(&value.label, max_text_width);
     let name_line_count = name_text.lines().count().max(1);
+    let name_font_pixels = name_font_size.to_fpixels(PX_PER_PT_AT_SCALE_1);
+    let value_font_pixels = value_font_size.to_fpixels(PX_PER_PT_AT_SCALE_1);
     let name_width = name_text
         .lines()
-        .map(|line| line.chars().count() as f64 * name_font_size * 0.58)
-        .fold(0.0_f64, f64::max)
+        .map(|line| {
+            name_font_pixels * Relative::new(line.chars().count() as f64) * AVG_CHAR_WIDTH_EM
+        })
+        .fold(Fpixels::ZERO, Fpixels::max)
         .min(max_text_width);
-    let value_width = (value_text.chars().count() as f64 * value_font * 0.58).min(max_text_width);
-    let width = name_width.max(value_width).max(name_font_size);
-    let height = name_font_size * 1.25 * name_line_count as f64 + value_font * 1.25;
+    let value_width =
+        (value_font_pixels * Relative::new(value_text.chars().count() as f64) * AVG_CHAR_WIDTH_EM)
+            .min(max_text_width);
+    let width = name_width.max(value_width).max(name_font_pixels);
+    // TODO Understand and control these hard coded magic values.
+    let line_height = Relative::new(1.25);
+    let height = name_font_pixels * line_height * Relative::new(name_line_count as f64)
+        + value_font_pixels * line_height;
     let perimeter_radius =
-        (width * width / 4.0 + height * height / 4.0).sqrt() + TAG_PERIMETER_PADDING;
+        Fpixels::sqrt_area((width * width + height * height) * Relative::new(0.25))
+            + TAG_PERIMETER_PADDING * MIN_CLOUD_DIMENSION;
 
     TagGeometry {
         name_text,
@@ -153,8 +179,8 @@ fn tag_geometry(value: &CloudValue, value_font: f64, width: i32) -> TagGeometry 
     }
 }
 
-pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<PlacedTag> {
-    if values.is_empty() || width <= 0 || height <= 0 {
+pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec<PlacedTag> {
+    if values.is_empty() || width <= Pixels::ZERO || height <= Pixels::ZERO {
         return Vec::new();
     }
 
@@ -173,13 +199,16 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             .then_with(|| left.label.cmp(&right.label))
     });
 
-    let mut value_fonts: Vec<f64> = ordered
+    let mut value_fonts: Vec<Points> = ordered
         .iter()
         .map(|value| logarithmic_font_size(value.value, minimum, maximum))
         .collect();
 
-    let available_area =
-        (width as f64 - 2.0 * PANEL_PADDING) * (height as f64 - 2.0 * PANEL_PADDING);
+    let available_width =
+        width.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+    let available_height =
+        height.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+    let available_area = available_width * available_height;
     let mut id_counts = HashMap::<String, usize>::new();
     let ids: Vec<String> = ordered
         .iter()
@@ -198,11 +227,14 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             .zip(&value_fonts)
             .map(|(value, font)| tag_geometry(value, *font, width))
             .collect();
-        let circular_area: f64 = geometries
+        let circular_area: Spixels = geometries
             .iter()
-            .map(|geometry| std::f64::consts::PI * geometry.perimeter_radius.powi(2))
-            .sum();
-        let lowest_font = value_fonts.iter().copied().fold(f64::INFINITY, f64::min);
+            .map(|geometry| {
+                (geometry.perimeter_radius * geometry.perimeter_radius)
+                    * Relative::new(std::f64::consts::PI)
+            })
+            .fold(Spixels::ZERO, |area, next| area + next);
+        let lowest_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
         let specs: Vec<_> = geometries
             .iter()
             .zip(&ordered)
@@ -224,7 +256,7 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
             break (targets, geometries);
         }
         for font in &mut value_fonts {
-            *font = (*font * 0.88).max(0.25);
+            *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
         }
     };
 
@@ -244,8 +276,8 @@ pub fn layout_cloud(values: &[CloudValue], width: i32, height: i32) -> Vec<Place
                 name_line_count: geometry.name_line_count,
                 value_font_size: value_font,
                 perimeter_radius: geometry.perimeter_radius,
-                x: target.x - geometry.width / 2.0,
-                y: target.y - geometry.height / 2.0,
+                x: target.x - geometry.width * Relative::new(0.5),
+                y: target.y - geometry.height * Relative::new(0.5),
                 width: geometry.width,
                 height: geometry.height,
             },
@@ -274,21 +306,23 @@ mod tests {
         assert!(low < middle && middle < high);
         assert!(high - middle > middle - low);
         assert_eq!(high, MAX_FONT_SIZE);
-        assert_eq!(logarithmic_font_size(50.0, 50.0, 50.0), 26.0);
+        assert_eq!(logarithmic_font_size(50.0, 50.0, 50.0), Points::new(26.0));
     }
 
     #[test]
     fn tag_perimeter_padding_is_reduced_by_fifteen_percent() {
-        let geometry = tag_geometry(&value("sensor", 50.0), 20.0, 360);
-        let geometric_radius =
-            (geometry.width.powi(2) / 4.0 + geometry.height.powi(2) / 4.0).sqrt();
+        let geometry = tag_geometry(&value("sensor", 50.0), Points::new(20.0), Pixels::new(360));
+        let geometric_radius = Fpixels::sqrt_area(
+            (geometry.width * geometry.width + geometry.height * geometry.height)
+                * Relative::new(0.25),
+        );
 
-        assert!((geometry.perimeter_radius - geometric_radius - 10.2).abs() < 1.0e-10);
+        assert!((geometry.perimeter_radius.get() - geometric_radius.get() - 10.2).abs() < 1.0e-10);
     }
 
     #[test]
     fn temperature_interpolation_is_visible_to_one_decimal_place() {
-        let geometry = tag_geometry(&value("sensor", 40.1), 20.0, CLOUD_WIDTH);
+        let geometry = tag_geometry(&value("sensor", 40.1), Points::new(20.0), CLOUD_WIDTH);
         assert_eq!(geometry.value_text, "40.1°C");
     }
 
@@ -309,10 +343,10 @@ mod tests {
         let second = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         assert_eq!(first, second);
         assert!(first.iter().all(|tag| {
-            tag.x >= 0.0
-                && tag.y >= 0.0
-                && tag.x + tag.width <= CLOUD_WIDTH as f64
-                && tag.y + tag.height <= CLOUD_HEIGHT as f64
+            tag.x >= Fpixels::ZERO
+                && tag.y >= Fpixels::ZERO
+                && tag.x + tag.width <= CLOUD_WIDTH.to_fpixels()
+                && tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels()
         }));
     }
 
@@ -325,7 +359,12 @@ mod tests {
         assert!(high.value_font_size > low.value_font_size);
         assert!(high.perimeter_radius > low.perimeter_radius);
         assert!(high.value_font_size > high.name_font_size);
-        assert!(high.y < low.y);
+        assert!(
+            high.y < low.y,
+            "higher-value tag y={} is not above lower-value tag y={}",
+            high.y,
+            low.y
+        );
     }
 
     #[test]
@@ -338,17 +377,19 @@ mod tests {
         ];
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         for (index, tag) in tags.iter().enumerate() {
-            let cx = tag.x + tag.width / 2.0;
-            let cy = tag.y + tag.height / 2.0;
+            let cx = tag.x + tag.width * Relative::new(0.5);
+            let cy = tag.y + tag.height * Relative::new(0.5);
             for other in tags.iter().skip(index + 1) {
-                let ox = other.x + other.width / 2.0;
-                let oy = other.y + other.height / 2.0;
+                let ox = other.x + other.width * Relative::new(0.5);
+                let oy = other.y + other.height * Relative::new(0.5);
+                let minimum_distance =
+                    tag.perimeter_radius + other.perimeter_radius - Fpixels::new(1.0);
                 assert!(
-                    (cx - ox).hypot(cy - oy) >= tag.perimeter_radius + other.perimeter_radius - 1.0,
+                    (cx - ox).hypot(cy - oy) >= minimum_distance,
                     "overlap: ({cx:.1},{cy:.1},r={:.1}) vs ({ox:.1},{oy:.1},r={:.1}), distance={:.1}",
-                    tag.perimeter_radius,
-                    other.perimeter_radius,
-                    (cx - ox).hypot(cy - oy),
+                    tag.perimeter_radius.get(),
+                    other.perimeter_radius.get(),
+                    (cx - ox).hypot(cy - oy).get(),
                 );
             }
         }
@@ -409,7 +450,10 @@ mod tests {
         );
         assert_eq!(
             low_name,
-            wrap_name(label, CLOUD_WIDTH as f64 - 2.0 * PANEL_PADDING)
+            wrap_name(
+                label,
+                CLOUD_WIDTH.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION,
+            )
         );
     }
 
@@ -451,10 +495,10 @@ mod tests {
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         assert_eq!(tags.len(), values.len());
         assert!(tags.iter().all(|tag| {
-            tag.x >= 0.0
-                && tag.y >= 0.0
-                && tag.x + tag.width <= CLOUD_WIDTH as f64
-                && tag.y + tag.height <= CLOUD_HEIGHT as f64
+            tag.x >= Fpixels::ZERO
+                && tag.y >= Fpixels::ZERO
+                && tag.x + tag.width <= CLOUD_WIDTH.to_fpixels()
+                && tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels()
         }));
     }
 
@@ -471,9 +515,9 @@ mod tests {
 
         assert_eq!(tags.len(), values.len());
         for (index, tag) in tags.iter().enumerate() {
-            assert!(tag.x >= 0.0 && tag.y >= 0.0);
-            assert!(tag.x + tag.width <= CLOUD_WIDTH as f64);
-            assert!(tag.y + tag.height <= CLOUD_HEIGHT as f64);
+            assert!(tag.x >= Fpixels::ZERO && tag.y >= Fpixels::ZERO);
+            assert!(tag.x + tag.width <= CLOUD_WIDTH.to_fpixels());
+            assert!(tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels());
             for other in tags.iter().skip(index + 1) {
                 let overlaps_horizontally =
                     tag.x < other.x + other.width && other.x < tag.x + tag.width;

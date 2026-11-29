@@ -8,6 +8,7 @@ use boiling_frog_sysinfo::engine::{DEFAULT_POLL_INTERVAL, Engine};
 use boiling_frog_sysinfo::simple_types::{Fan, Temp};
 
 use crate::config::MARGIN;
+use crate::value_cloud::cloud_model::types::{Pixels, Relative};
 use crate::value_cloud::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, ValueCloud};
 
 const TITLE: &str = "Boiling Frog";
@@ -248,8 +249,18 @@ fn make_window(app: &Application, child: &impl IsA<Widget>) -> ApplicationWindow
         .application(app)
         .title(TITLE)
         .child(child)
-        .default_width(CLOUD_WIDTH * 2 + MARGIN * 2)
-        .default_height(CLOUD_HEIGHT + MARGIN * 4 + 24)
+        .default_width(
+            (CLOUD_WIDTH * Relative::new(2.0) + MARGIN * Relative::new(2.0))
+                .to_pixels()
+                .into(),
+        )
+        .default_height(
+            (CLOUD_HEIGHT * Relative::new(1.0)
+                + MARGIN * Relative::new(4.0)
+                + Pixels::new(24).to_fpixels())
+            .to_pixels()
+            .into(),
+        )
         .resizable(false)
         .build()
 }

@@ -22,10 +22,11 @@ use gtk::Application;
 use gtk::prelude::*;
 
 mod config;
-mod particle_arrangement;
+pub mod macros;
 mod ui;
-mod ui_format;
 mod value_cloud;
+
+pub(crate) use value_cloud::cloud_model::types::Pixels;
 
 const APP_ID: &str = "com.robwilliamson.boiling_frog";
 const EXPERIMENT_APP_ID: &str = "com.robwilliamson.boiling_frog.experiment";

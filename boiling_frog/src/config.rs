@@ -1,1 +1,3 @@
-pub const MARGIN: i32 = 12;
+use crate::Pixels;
+
+pub const MARGIN: Pixels = Pixels::new(12);

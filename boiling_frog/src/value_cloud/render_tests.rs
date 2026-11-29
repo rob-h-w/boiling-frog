@@ -157,8 +157,8 @@ fn app_window(margin: i32) -> (gtk::Window, Rc<ValueCloud>, Rc<ValueCloud>) {
         .build();
     container.append(&metrics);
     let window = gtk::Window::builder()
-        .default_width(CLOUD_WIDTH * 2 + margin * 2)
-        .default_height(CLOUD_HEIGHT + margin * 4 + 24)
+        .default_width((CLOUD_WIDTH * 2 + margin * 2).into())
+        .default_height((CLOUD_HEIGHT + margin * 4 + 24).into())
         .resizable(false)
         .child(&container)
         .build();

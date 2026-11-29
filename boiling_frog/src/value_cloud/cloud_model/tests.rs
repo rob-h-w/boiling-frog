@@ -11,10 +11,12 @@
 //! 24 updates is 6x the 4-update value window, and 24 * 30 = 720 ticks is
 //! 12x the 60-sample geometry window.
 
+use super::super::layout::CloudValue;
 use super::super::layout::{CLOUD_HEIGHT, CLOUD_WIDTH, layout_cloud};
 use super::super::smoothing::ValueSmoother;
+use super::particle_arrangement::{CENTER_ATTRACTION_SPEED, Point};
+use super::types::{Fpixels, Points, Relative};
 use super::*;
-use crate::particle_arrangement::CENTER_ATTRACTION_SPEED;
 use std::time::Duration;
 
 const UPDATE_PERIOD: Duration = Duration::from_millis(500);
@@ -93,10 +95,10 @@ fn reference(updates: &[Vec<CloudValue>]) -> Reference {
             .push(targets.iter().map(|v| v.value).collect());
         reference
             .font_sizes
-            .push(tags.iter().map(|t| t.value_font_size).collect());
+            .push(tags.iter().map(|t| t.value_font_size.get()).collect());
         reference
             .radii
-            .push(tags.iter().map(|t| t.perimeter_radius).collect());
+            .push(tags.iter().map(|t| t.perimeter_radius.get()).collect());
     }
     reference
 }
@@ -121,13 +123,13 @@ fn simulate(updates: &[Vec<CloudValue>]) -> Vec<TickSample> {
             for index in 0..tags.len() {
                 let (center, radius) = model
                     .position_at(index)
-                    .unwrap_or((Point { x: 0.0, y: 0.0 }, 0.0));
+                    .unwrap_or((Point::default(), Fpixels::ZERO));
                 centers.push(center);
-                radii.push(radius);
+                radii.push(radius.get());
             }
             ticks.push(TickSample {
                 values: model.values().iter().map(|v| v.value).collect(),
-                font_sizes: tags.iter().map(|t| t.value_font_size).collect(),
+                font_sizes: tags.iter().map(|t| t.value_font_size.get()).collect(),
                 radii,
                 centers,
             });
@@ -227,7 +229,7 @@ mod smoothed_value_continuity {
                 model.advance(TICK);
                 for tag in model.placed_tags() {
                     if let Some(previous_font) = previous.get(&tag.id) {
-                        let delta = (tag.name_font_size - previous_font).abs();
+                        let delta = (tag.name_font_size.get() - previous_font).abs();
                         assert!(
                             delta <= 0.02 * previous_font + EPS,
                             "tag {:?} name font jumped {:.3} -> {:.3} ({:.1}%) in one tick",
@@ -237,7 +239,7 @@ mod smoothed_value_continuity {
                             100.0 * delta / previous_font
                         );
                     }
-                    previous.insert(tag.id.clone(), tag.name_font_size);
+                    previous.insert(tag.id.clone(), tag.name_font_size.get());
                 }
             }
         }
@@ -313,7 +315,7 @@ mod position_continuity {
                     .centers
                     .iter()
                     .zip(&pair[1].centers)
-                    .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y))
+                    .map(|(a, b)| (a.x.get() - b.x.get()).hypot(a.y.get() - b.y.get()))
                     .fold(0.0_f64, f64::max)
             })
             .collect()
@@ -324,10 +326,11 @@ mod position_continuity {
         let ticks = simulate(&dataset(UPDATE_COUNT));
         // A particle may move at most CENTER_ATTRACTION_SPEED * dt per tick;
         // anything beyond that is a discontinuous jump.
-        let bound = CENTER_ATTRACTION_SPEED * TICK.as_secs_f64() * SLACK + EPS;
+        let bound =
+            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64() * SLACK) + Fpixels::new(EPS);
         for (tick, distance) in center_distances(&ticks).iter().enumerate() {
             assert!(
-                *distance <= bound,
+                *distance <= bound.get(),
                 "particle teleported {distance:.6} px in one tick at tick {tick} (bound {bound:.6})"
             );
         }
@@ -338,20 +341,21 @@ mod position_continuity {
         let ticks = simulate(&dataset(UPDATE_COUNT));
         // Displacement per tick may change by at most the same bound, so
         // the velocity vector is continuous.
-        let bound = CENTER_ATTRACTION_SPEED * TICK.as_secs_f64() * SLACK + EPS;
+        let bound =
+            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64() * SLACK) + Fpixels::new(EPS);
         for window in ticks.windows(3) {
             for p in 0..window[0].centers.len() {
                 let d1 = (
-                    window[1].centers[p].x - window[0].centers[p].x,
-                    window[1].centers[p].y - window[0].centers[p].y,
+                    (window[1].centers[p].x - window[0].centers[p].x).get(),
+                    (window[1].centers[p].y - window[0].centers[p].y).get(),
                 );
                 let d2 = (
-                    window[2].centers[p].x - window[1].centers[p].x,
-                    window[2].centers[p].y - window[1].centers[p].y,
+                    (window[2].centers[p].x - window[1].centers[p].x).get(),
+                    (window[2].centers[p].y - window[1].centers[p].y).get(),
                 );
                 let jump = (d2.0 - d1.0).hypot(d2.1 - d1.1);
                 assert!(
-                    jump <= bound,
+                    jump <= bound.get(),
                     "particle {p} velocity jumped {jump:.6} px/tick in one tick (bound {bound:.6})"
                 );
             }
@@ -385,7 +389,7 @@ mod integration_stability {
         }
         for tag in model.placed_tags() {
             assert!(
-                tag.value_font_size > 0.0,
+                tag.value_font_size > Points::ZERO,
                 "font size went non-positive: {}",
                 tag.value_font_size
             );
@@ -505,15 +509,15 @@ mod rank_removal {
             .iter()
             .map(|v| v.value)
             .fold(f64::NEG_INFINITY, f64::max);
-        let center_y = CLOUD_HEIGHT as f64 / 2.0;
+        let center_y = CLOUD_HEIGHT.to_fpixels() * Relative::new(0.5);
         let highest = model
             .placed_tags()
             .iter()
             .find(|tag| (tag.value - max_value).abs() < 1.0e-9)
             .expect("tag for highest value");
-        let layout_center_y = highest.y + highest.height / 2.0;
+        let layout_center_y = highest.y + highest.height * Relative::new(0.5);
         assert!(
-            layout_center_y >= center_y - 5.0,
+            layout_center_y >= center_y - Fpixels::new(5.0),
             "highest-value particle layout centre y {layout_center_y:.1} is biased above centre {center_y:.1}"
         );
     }
@@ -587,7 +591,7 @@ mod overlap {
                         let (cj, _) = model.position_at(j).unwrap();
                         let dist = (ci.x - cj.x).hypot(ci.y - cj.y);
                         let need = tags[i].perimeter_radius + tags[j].perimeter_radius;
-                        min_ratio = min_ratio.min(dist / need);
+                        min_ratio = min_ratio.min(dist.get() / need.get());
                     }
                 }
             }
@@ -618,7 +622,7 @@ mod overlap {
                         let (cj, _) = model.position_at(j).unwrap();
                         let dist = (ci.x - cj.x).hypot(ci.y - cj.y);
                         let need = tags[i].perimeter_radius + tags[j].perimeter_radius;
-                        min_ratio = min_ratio.min(dist / need);
+                        min_ratio = min_ratio.min(dist.get() / need.get());
                     }
                 }
             }
