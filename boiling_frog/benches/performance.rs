@@ -1,15 +1,67 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-#[path = "../src/value_cloud/layout.rs"]
-mod layout;
-#[allow(dead_code)]
-#[path = "../src/particle_arrangement.rs"]
-mod particle_arrangement;
+#[path = "../src/macros.rs"]
+mod macros;
 
-use layout::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, layout_cloud};
-use particle_arrangement::{ParticleArrangement, ParticleSpec};
+#[allow(dead_code)]
+mod value_cloud {
+    pub(crate) mod cloud_model {
+        pub mod types {
+            mod fpixels {
+                include!("../src/value_cloud/cloud_model/types/fpixels.rs");
+            }
+            mod pixels {
+                include!("../src/value_cloud/cloud_model/types/pixels.rs");
+            }
+            mod points {
+                include!("../src/value_cloud/cloud_model/types/points.rs");
+            }
+            mod relative {
+                include!("../src/value_cloud/cloud_model/types/relative.rs");
+            }
+            mod spixels {
+                include!("../src/value_cloud/cloud_model/types/spixels.rs");
+            }
+
+            pub use fpixels::Fpixels;
+            pub use pixels::Pixels;
+            pub use points::Points;
+            pub use relative::Relative;
+            pub use spixels::Spixels;
+        }
+
+        pub(crate) mod particle_arrangement {
+            mod arrangement {
+                include!("../src/value_cloud/cloud_model/particle_arrangement/arrangement.rs");
+            }
+            mod particle {
+                include!("../src/value_cloud/cloud_model/particle_arrangement/particle.rs");
+            }
+            mod particle_position {
+                include!(
+                    "../src/value_cloud/cloud_model/particle_arrangement/particle_position.rs"
+                );
+            }
+            mod particle_spec {
+                include!("../src/value_cloud/cloud_model/particle_arrangement/particle_spec.rs");
+            }
+            mod point {
+                include!("../src/value_cloud/cloud_model/particle_arrangement/point.rs");
+            }
+
+            pub use arrangement::{ParticleArrangement, layout_targets};
+            pub use particle_spec::ParticleSpec;
+        }
+    }
+
+    pub(super) mod layout {
+        include!("../src/value_cloud/layout.rs");
+    }
+}
+
+use value_cloud::cloud_model::particle_arrangement::{ParticleArrangement, ParticleSpec};
+use value_cloud::layout::{CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, layout_cloud};
 
 const TICKS_PER_TRANSITION: usize = 30;
 const TICK: Duration = Duration::from_nanos(16_666_667);

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::cloud_model::types::{Fpixels, Relative};
 use super::layout::{CloudValue, PlacedTag};
 
 /// Ring buffer of the most recent samples with a running sum, so both push
@@ -20,16 +21,6 @@ impl MovingAverage {
             next: 0,
             sum: 0.0,
         }
-    }
-
-    /// A full window pre-filled with one sample, so a newly seen item is
-    /// smoothed from its first appearance instead of ramping up.
-    pub(super) fn splat(capacity: usize, sample: f64) -> Self {
-        let mut average = Self::new(capacity);
-        for _ in 0..average.capacity {
-            average.push(sample);
-        }
-        average
     }
 
     pub(super) fn push(&mut self, sample: f64) {
@@ -143,8 +134,37 @@ impl SecondOrderChannel {
 }
 
 struct GeometryAverage {
-    width: MovingAverage,
-    perimeter_radius: MovingAverage,
+    width: FpixelsMovingAverage,
+    perimeter_radius: FpixelsMovingAverage,
+}
+
+struct FpixelsMovingAverage {
+    samples: Vec<Fpixels>,
+    capacity: usize,
+    next: usize,
+    sum: Fpixels,
+}
+
+impl FpixelsMovingAverage {
+    fn splat(capacity: usize, sample: Fpixels) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            samples: vec![sample; capacity],
+            capacity,
+            next: 0,
+            sum: sample * Relative::new(capacity as f64),
+        }
+    }
+
+    fn push(&mut self, sample: Fpixels) {
+        self.sum = self.sum + sample - self.samples[self.next];
+        self.samples[self.next] = sample;
+        self.next = (self.next + 1) % self.capacity;
+    }
+
+    fn average(&self) -> Fpixels {
+        self.sum / Relative::new(self.samples.len() as f64)
+    }
 }
 
 /// Averages each tag's text width and perimeter radius over the last
@@ -174,8 +194,8 @@ impl GeometrySmoother {
             let perimeter_radius = tag.perimeter_radius;
             seen.insert(id.clone());
             let sample = self.samples.entry(id).or_insert_with(|| GeometryAverage {
-                width: MovingAverage::splat(capacity, width),
-                perimeter_radius: MovingAverage::splat(capacity, perimeter_radius),
+                width: FpixelsMovingAverage::splat(capacity, width),
+                perimeter_radius: FpixelsMovingAverage::splat(capacity, perimeter_radius),
             });
             sample.width.push(width);
             sample.perimeter_radius.push(perimeter_radius);
@@ -204,14 +224,14 @@ mod tests {
             value: 50.0,
             name_text: "sensor".to_string(),
             value_text: "50.0°C".to_string(),
-            name_font_size: 10.0,
+            name_font_size: super::super::cloud_model::types::Points::new(10.0),
             name_line_count: 1,
-            value_font_size: 20.0,
-            perimeter_radius,
-            x: 0.0,
-            y: 0.0,
-            width,
-            height: 30.0,
+            value_font_size: super::super::cloud_model::types::Points::new(20.0),
+            perimeter_radius: Fpixels::new(perimeter_radius),
+            x: Fpixels::ZERO,
+            y: Fpixels::ZERO,
+            width: Fpixels::new(width),
+            height: Fpixels::new(30.0),
         }
     }
 
@@ -235,14 +255,6 @@ mod tests {
         assert_eq!(average.average(), 4.0);
         average.push(6.0);
         assert_eq!(average.average(), 5.0);
-    }
-
-    #[test]
-    fn splat_seeds_a_full_window_with_one_sample() {
-        let mut average = MovingAverage::splat(60, 42.0);
-        assert_eq!(average.average(), 42.0);
-        average.push(102.0);
-        assert!((average.average() - 43.0).abs() < 1.0e-9);
     }
 
     #[test]
@@ -283,15 +295,15 @@ mod tests {
         let mut smoother = GeometrySmoother::new(60);
         let mut tags = vec![tag("a", 100.0, 60.0)];
         smoother.smooth(&mut tags);
-        assert_eq!(tags[0].width, 100.0);
-        assert_eq!(tags[0].perimeter_radius, 60.0);
+        assert_eq!(tags[0].width, Fpixels::new(100.0));
+        assert_eq!(tags[0].perimeter_radius, Fpixels::new(60.0));
 
         // A single new sample moves a full 60-sample window by 1/60.
-        tags[0].width = 160.0;
-        tags[0].perimeter_radius = 90.0;
+        tags[0].width = Fpixels::new(160.0);
+        tags[0].perimeter_radius = Fpixels::new(90.0);
         smoother.smooth(&mut tags);
-        assert!((tags[0].width - 101.0).abs() < 1.0e-9);
-        assert!((tags[0].perimeter_radius - 60.5).abs() < 1.0e-9);
+        assert!((tags[0].width - Fpixels::new(101.0)).abs() < Fpixels::new(1.0e-9));
+        assert!((tags[0].perimeter_radius - Fpixels::new(60.5)).abs() < Fpixels::new(1.0e-9));
     }
 
     #[test]
@@ -302,12 +314,12 @@ mod tests {
             smoother.smooth(&mut tags);
         }
         for _ in 0..4 {
-            tags[0].width = 140.0;
-            tags[0].perimeter_radius = 80.0;
+            tags[0].width = Fpixels::new(140.0);
+            tags[0].perimeter_radius = Fpixels::new(80.0);
             smoother.smooth(&mut tags);
         }
-        assert!((tags[0].width - 140.0).abs() < 1.0e-9);
-        assert!((tags[0].perimeter_radius - 80.0).abs() < 1.0e-9);
+        assert!((tags[0].width - Fpixels::new(140.0)).abs() < Fpixels::new(1.0e-9));
+        assert!((tags[0].perimeter_radius - Fpixels::new(80.0)).abs() < Fpixels::new(1.0e-9));
     }
 
     #[test]
@@ -353,6 +365,6 @@ mod tests {
         // "b" starts fresh when it reappears rather than resuming old history.
         let mut returning = vec![tag("b", 200.0, 110.0)];
         smoother.smooth(&mut returning);
-        assert_eq!(returning[0].width, 200.0);
+        assert_eq!(returning[0].width, Fpixels::new(200.0));
     }
 }

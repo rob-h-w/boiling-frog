@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::particle_arrangement::{ParticleArrangement, ParticleSpec, Point};
+use super::particle_arrangement::{ParticleArrangement, ParticleSpec, Point};
 
-use super::layout::{
+use super::super::layout::{
     CLOUD_HEIGHT, CLOUD_WIDTH, CloudValue, NAME_FONT_RATIO, PlacedTag, format_value, layout_cloud,
 };
-use super::smoothing::{GeometrySmoother, SecondOrderChannel, ValueSmoother};
+use super::super::smoothing::{GeometrySmoother, SecondOrderChannel, ValueSmoother};
+use super::types::{Fpixels, Points};
 
 /// How far back each metric's moving average reaches; with the default
 /// 500 ms update period this covers four updates.
@@ -18,7 +19,7 @@ const GEOMETRY_AVERAGE_SAMPLES: usize = 60;
 /// Pure (GTK-free) model of one value cloud: the reported values, the
 /// smoothed tag geometry, and the particle arrangement. `ValueCloud` wraps
 /// this and renders it.
-pub(super) struct CloudModel {
+pub(crate) struct CloudModel {
     arrangement: ParticleArrangement,
     values: Vec<CloudValue>,
     keys: Vec<String>,
@@ -33,7 +34,7 @@ pub(super) struct CloudModel {
 }
 
 impl CloudModel {
-    pub(super) fn new(update_period: Duration) -> Self {
+    pub(crate) fn new(update_period: Duration) -> Self {
         let value_window = if update_period.is_zero() {
             1
         } else {
@@ -54,7 +55,7 @@ impl CloudModel {
         }
     }
 
-    pub(super) fn set_values(&mut self, values: Vec<CloudValue>) {
+    pub(crate) fn set_values(&mut self, values: Vec<CloudValue>) {
         // Each update only moves the moving-average target of its metric's
         // second-order channel; the reported value itself keeps evolving
         // continuously from tick to tick.
@@ -83,7 +84,7 @@ impl CloudModel {
         self.relayout();
     }
 
-    pub(super) fn advance(&mut self, elapsed: Duration) {
+    pub(crate) fn advance(&mut self, elapsed: Duration) {
         let dt = elapsed.as_secs_f64();
         if dt > 0.0 {
             let Self {
@@ -134,7 +135,7 @@ impl CloudModel {
         for tag in placed_tags.iter_mut() {
             seen.insert(tag.id.clone());
             if let Some(channel) = font_channels.get_mut(&tag.id) {
-                tag.value_font_size = channel.value();
+                tag.value_font_size = Points::new(channel.value());
                 tag.name_font_size = tag.value_font_size * NAME_FONT_RATIO;
             }
             // Keep the reported value/text evolving continuously per tick.
@@ -182,9 +183,9 @@ impl CloudModel {
             seen.insert(tag.id.clone());
             let channel = font_channels
                 .entry(tag.id.clone())
-                .or_insert_with(|| SecondOrderChannel::at(tag.value_font_size));
-            channel.set_target(tag.value_font_size);
-            tag.value_font_size = channel.value();
+                .or_insert_with(|| SecondOrderChannel::at(tag.value_font_size.get()));
+            channel.set_target(tag.value_font_size.get());
+            tag.value_font_size = Points::new(channel.value());
             // The name font derives from the *smoothed* value font; using the
             // raw layout font here would let the packing loop's 0.88 shrink
             // steps snap every name in the pane between two scales at once.
@@ -205,26 +206,26 @@ impl CloudModel {
     }
 
     #[cfg(test)]
-    pub(super) fn values(&self) -> &[CloudValue] {
+    pub(crate) fn values(&self) -> &[CloudValue] {
         &self.values
     }
 
     #[cfg(test)]
-    pub(super) fn layout_calls(&self) -> usize {
+    pub(crate) fn layout_calls(&self) -> usize {
         self.layout_calls.get()
     }
 
-    pub(super) fn placed_tags(&self) -> &[PlacedTag] {
+    pub(crate) fn placed_tags(&self) -> &[PlacedTag] {
         &self.placed_tags
     }
 
-    pub(super) fn position_at(&self, index: usize) -> Option<(Point, f64)> {
+    pub(crate) fn position_at(&self, index: usize) -> Option<(Point, Fpixels)> {
         self.arrangement.position_at(index)
     }
 
     /// True while any characteristic is still moving, so the tick callback
     /// must keep running.
-    pub(super) fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         self.arrangement.is_animating()
             || self.channels.values().any(|channel| !channel.settled())
             || self
@@ -233,6 +234,3 @@ impl CloudModel {
                 .any(|channel| !channel.settled())
     }
 }
-
-#[cfg(test)]
-mod tests;
