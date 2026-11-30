@@ -11,10 +11,10 @@ use super::types::{Fpixels, Points};
 
 /// How far back each metric's moving average reaches; with the default
 /// 500 ms update period this covers four updates.
-const VALUE_AVERAGE_SPAN: Duration = Duration::from_secs(2);
+const VALUE_AVERAGE_SPAN: Duration = Duration::from_secs(5);
 /// Number of animation-frame samples in each tag's geometry moving average;
 /// at 60 fps this spans one second.
-const GEOMETRY_AVERAGE_SAMPLES: usize = 60;
+const GEOMETRY_AVERAGE_SAMPLES: usize = 150;
 
 /// Pure (GTK-free) model of one value cloud: the reported values, the
 /// smoothed tag geometry, and the particle arrangement. `ValueCloud` wraps
