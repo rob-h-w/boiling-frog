@@ -1,11 +1,8 @@
-//! Continuity test suites for the three particle characteristics: size,
-//! smoothed value, and position. Each suite feeds a dataset of updates
-//! (each update followed by a full update period of 60 fps ticks) through a
-//! `CloudModel` and asserts that no characteristic ever changes
-//! discontinuously from one tick to the next — neither the characteristic
-//! itself (0th derivative) nor its per-tick rate of change (1st
-//! derivative) — regardless of what the most recent update contained.
-//! Only the 2nd derivative may change suddenly, and only at updates.
+//! Continuity tests for reported values, text sizes, smoothed geometry,
+//! particle sizes, and positions. Each suite feeds updates (each followed
+//! by a full update period of 60 fps ticks) through a `CloudModel` and
+//! checks that neither a characteristic nor its per-tick rate changes
+//! discontinuously, regardless of the most recent update.
 //!
 //! Datasets are at least 2x larger than the moving average under test:
 //! 24 updates is 6x the 4-update value window, and 24 * 30 = 720 ticks is
@@ -72,12 +69,15 @@ fn dataset(update_count: usize) -> Vec<Vec<CloudValue>> {
         .collect()
 }
 
-/// What each update introduces: the per-update moving-average targets and
-/// the geometry those targets imply.
+/// What each update introduces: the moving-average targets and the geometry
+/// those targets imply.
 struct Reference {
     values: Vec<Vec<f64>>,
     font_sizes: Vec<Vec<f64>>,
+    name_font_sizes: Vec<Vec<f64>>,
+    widths: Vec<Vec<f64>>,
     radii: Vec<Vec<f64>>,
+    perimeters: Vec<Vec<f64>>,
 }
 
 fn reference(updates: &[Vec<CloudValue>]) -> Reference {
@@ -85,7 +85,10 @@ fn reference(updates: &[Vec<CloudValue>]) -> Reference {
     let mut reference = Reference {
         values: Vec::new(),
         font_sizes: Vec::new(),
+        name_font_sizes: Vec::new(),
+        widths: Vec::new(),
         radii: Vec::new(),
+        perimeters: Vec::new(),
     };
     for update in updates {
         let targets = smoother.smooth(update.clone());
@@ -97,7 +100,16 @@ fn reference(updates: &[Vec<CloudValue>]) -> Reference {
             .font_sizes
             .push(tags.iter().map(|t| t.value_font_size.get()).collect());
         reference
+            .name_font_sizes
+            .push(tags.iter().map(|t| t.name_font_size.get()).collect());
+        reference
+            .widths
+            .push(tags.iter().map(|t| t.width.get()).collect());
+        reference
             .radii
+            .push(tags.iter().map(|t| t.perimeter_radius.get()).collect());
+        reference
+            .perimeters
             .push(tags.iter().map(|t| t.perimeter_radius.get()).collect());
     }
     reference
@@ -106,7 +118,10 @@ fn reference(updates: &[Vec<CloudValue>]) -> Reference {
 struct TickSample {
     values: Vec<f64>,
     font_sizes: Vec<f64>,
+    name_font_sizes: Vec<f64>,
+    widths: Vec<f64>,
     radii: Vec<f64>,
+    perimeters: Vec<f64>,
     centers: Vec<Point>,
 }
 
@@ -130,7 +145,10 @@ fn simulate(updates: &[Vec<CloudValue>]) -> Vec<TickSample> {
             ticks.push(TickSample {
                 values: model.values().iter().map(|v| v.value).collect(),
                 font_sizes: tags.iter().map(|t| t.value_font_size.get()).collect(),
+                name_font_sizes: tags.iter().map(|t| t.name_font_size.get()).collect(),
+                widths: tags.iter().map(|t| t.width.get()).collect(),
                 radii,
+                perimeters: tags.iter().map(|t| t.perimeter_radius.get()).collect(),
                 centers,
             });
         }
@@ -286,6 +304,42 @@ mod size_continuity {
     }
 
     #[test]
+    fn name_text_size_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let fonts = per_tick(&ticks, |t| t.name_font_sizes.clone());
+        assert_value_continuity(&fonts, &reference.name_font_sizes, "name text size");
+    }
+
+    #[test]
+    fn name_text_size_velocity_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let fonts = per_tick(&ticks, |t| t.name_font_sizes.clone());
+        assert_velocity_continuity(&fonts, &reference.name_font_sizes, "name text size");
+    }
+
+    #[test]
+    fn text_width_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let widths = per_tick(&ticks, |t| t.widths.clone());
+        assert_value_continuity(&widths, &reference.widths, "text width");
+    }
+
+    #[test]
+    fn text_width_velocity_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let widths = per_tick(&ticks, |t| t.widths.clone());
+        assert_velocity_continuity(&widths, &reference.widths, "text width");
+    }
+
+    #[test]
     fn particle_radius_never_jumps_from_one_tick_to_the_next() {
         let updates = dataset(UPDATE_COUNT);
         let ticks = simulate(&updates);
@@ -301,6 +355,24 @@ mod size_continuity {
         let reference = reference(&updates);
         let radii = per_tick(&ticks, |t| t.radii.clone());
         assert_velocity_continuity(&radii, &reference.radii, "particle radius");
+    }
+
+    #[test]
+    fn particle_perimeter_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let perimeters = per_tick(&ticks, |t| t.perimeters.clone());
+        assert_value_continuity(&perimeters, &reference.perimeters, "particle perimeter");
+    }
+
+    #[test]
+    fn particle_perimeter_velocity_never_jumps_from_one_tick_to_the_next() {
+        let updates = dataset(UPDATE_COUNT);
+        let ticks = simulate(&updates);
+        let reference = reference(&updates);
+        let perimeters = per_tick(&ticks, |t| t.perimeters.clone());
+        assert_velocity_continuity(&perimeters, &reference.perimeters, "particle perimeter");
     }
 }
 
@@ -553,12 +625,9 @@ mod overlap {
         .collect()
     }
 
-    /// Known issue (to fix next): when all fans read > 2000 RPM the values
-    /// are close together, so every particle gets a near-maximum font and
-    /// the bounding circles overlap. Ignored until worked on; run with
-    /// `cargo test high_rpm_fan_overlap -- --ignored` to see it fail.
+    /// Regression check for the previously observed overlap as fan readings
+    /// rose above 2000 RPM.
     #[test]
-    #[ignore = "known issue: overlap when all fans > 2000 RPM"]
     fn high_rpm_fan_particles_overlap() {
         let mut model = CloudModel::new(UPDATE_PERIOD);
         // Fans ramp from below 2000 RPM to above it — the overlap was seen
