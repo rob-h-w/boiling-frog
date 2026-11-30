@@ -4,8 +4,8 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-log = "0.4.34"
-sysinfo = "0.40.4"
+log = "0.4.35"
+sysinfo = "0.40.5"
 thiserror = "2.0.21"
 
 [lib]
