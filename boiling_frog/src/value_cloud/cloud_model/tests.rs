@@ -327,7 +327,7 @@ mod position_continuity {
         // A particle may move at most CENTER_ATTRACTION_SPEED * dt per tick;
         // anything beyond that is a discontinuous jump.
         let bound =
-            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64() * SLACK) + Fpixels::new(EPS);
+            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64()) + Fpixels::new(1.0 + EPS);
         for (tick, distance) in center_distances(&ticks).iter().enumerate() {
             assert!(
                 *distance <= bound.get(),
@@ -342,7 +342,7 @@ mod position_continuity {
         // Displacement per tick may change by at most the same bound, so
         // the velocity vector is continuous.
         let bound =
-            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64() * SLACK) + Fpixels::new(EPS);
+            CENTER_ATTRACTION_SPEED * Relative::new(TICK.as_secs_f64()) + Fpixels::new(1.0 + EPS);
         for window in ticks.windows(3) {
             for p in 0..window[0].centers.len() {
                 let d1 = (

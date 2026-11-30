@@ -10,7 +10,7 @@ typed! { pub CLOUD_HEIGHT: Pixels = 240 }
 const MIN_CLOUD_DIMENSION: Pixels = CLOUD_WIDTH.min(CLOUD_HEIGHT);
 
 typed! { MIN_FONT_SIZE: Points = 10.0 }
-typed! { MAX_FONT_SIZE: Points = 42.0 }
+typed! { pub(super) MAX_FONT_SIZE: Points = 42.0 }
 typed! { MIN_DENSE_FONT_SIZE: Points = 2.0 }
 
 typed! { PANEL_PADDING: Relative = 12.0/240.0 }

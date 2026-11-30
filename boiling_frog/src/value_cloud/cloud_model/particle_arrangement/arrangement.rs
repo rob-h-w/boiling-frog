@@ -102,6 +102,9 @@ impl ParticleArrangement {
                 let center = previous_particle.map_or(target, |particle| particle.center);
                 let radius = previous_particle.map_or(spec.radius, |particle| particle.radius);
                 let radius_changed = (radius - spec.radius).abs() > COLLISION_EPSILON;
+                let easing_in_progress = previous_particle
+                    .is_some_and(|particle| particle.radius_elapsed < self.update_period);
+                let restart_easing = radius_changed && !easing_in_progress;
                 let center_offset = Point {
                     x: center.x - self.width * Relative::new(0.5),
                     y: center.y - self.height * Relative::new(0.5),
@@ -111,12 +114,17 @@ impl ParticleArrangement {
                     id: spec.id.clone(),
                     center,
                     radius,
-                    start_radius: radius,
+                    start_radius: if restart_easing {
+                        radius
+                    } else {
+                        previous_particle.map_or(radius, |particle| particle.start_radius)
+                    },
                     target_radius: spec.radius,
-                    radius_elapsed: if radius_changed {
+                    radius_elapsed: if restart_easing {
                         Duration::ZERO
                     } else {
-                        self.update_period
+                        previous_particle
+                            .map_or(self.update_period, |particle| particle.radius_elapsed)
                     },
                     distance_at_frame_start: Fpixels::sqrt_area(distance_squared_at_frame_start),
                     distance_squared_at_frame_start,
@@ -585,6 +593,39 @@ mod tests {
         assert!((middle - Fpixels::new(15.0)).abs() < Fpixels::new(1.0e-4));
         assert!(late > middle && late < Fpixels::new(20.0));
         assert_eq!(end, Fpixels::new(20.0));
+    }
+
+    #[test]
+    fn continuously_updated_radius_targets_do_not_restart_easing() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("a", 10.0)]);
+
+        for frame in 1..=30 {
+            let target = 10.0 + 10.0 * frame as f64 / 30.0;
+            cloud.set_targets(&[spec("a", target)]);
+            cloud.advance(Duration::from_nanos(16_666_667));
+        }
+
+        let radius = cloud.positions()[0].radius;
+        assert!(
+            radius >= Fpixels::new(19.0),
+            "radius easing lagged behind its continuously moving target: {radius}"
+        );
+    }
+
+    #[test]
+    fn increasing_a_target_radius_does_not_snap_particle_positions() {
+        let mut cloud = arrangement();
+        cloud.set_targets(&[spec("a", 10.0), spec("b", 10.0)]);
+        let before: Vec<_> = cloud.positions().iter().map(|p| p.center).collect();
+
+        cloud.set_targets(&[spec("a", 22.0), spec("b", 10.0)]);
+
+        let after: Vec<_> = cloud.positions().iter().map(|p| p.center).collect();
+        assert_eq!(
+            after, before,
+            "target radius change snapped particle centers"
+        );
     }
 
     #[test]

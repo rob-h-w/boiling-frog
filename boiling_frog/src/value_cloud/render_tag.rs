@@ -3,8 +3,7 @@ use gtk::prelude::*;
 use super::canvas::CloudCanvas;
 use super::cloud_model::particle_arrangement::Point;
 use super::cloud_model::types::{Fpixels, Pixels, Points, Relative};
-use super::layout::PlacedTag;
-use crate::typed;
+use super::layout::{MAX_FONT_SIZE, PlacedTag};
 
 fn escape_markup(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -20,19 +19,18 @@ fn perimeter_scale(radius: Fpixels, perimeter_radius: Fpixels) -> Relative {
     if perimeter_radius <= Fpixels::new(f64::EPSILON) {
         Relative::new(1.0)
     } else {
-        (radius / perimeter_radius).max(Relative::new(0.0))
+        (radius / perimeter_radius)
+            .max(Relative::new(0.0))
+            .min(Relative::new(1.0))
     }
 }
 
-// Text is rasterized once per content change into a texture at this fixed
-// base size, then only ever scaled *down* by the canvas (the base exceeds
-// any drawn size, so glyphs stay crisp — scaling up would show large
-// antialiased pixels). The text layout is never redone per tick, so the
-// rendered size is continuous and no pango re-layout happens per frame.
-typed! { BASE_FONT_SIZE_PT: Points = 64.0 }
+// Text is rasterized once per content change at the maximum layout size.
+// Animation can only scale it down, never above its rasterized size.
+const BASE_FONT_SIZE_PT: Points = MAX_FONT_SIZE;
 
 pub(super) fn rendered_font_scale(font_size: Points, scale: Relative) -> Relative {
-    font_size / BASE_FONT_SIZE_PT * scale
+    (font_size / BASE_FONT_SIZE_PT * scale).min(Relative::new(1.0))
 }
 
 #[derive(Clone)]
@@ -213,6 +211,23 @@ mod tests {
         let scale = perimeter_scale(radius, perimeter_radius);
         assert_eq!(scale, Relative::new(0.5));
         assert_eq!(perimeter_radius * scale, radius);
+    }
+
+    #[test]
+    fn particle_scale_never_exceeds_its_maximum_size() {
+        assert_eq!(
+            perimeter_scale(Fpixels::new(120.0), Fpixels::new(60.0)),
+            Relative::new(1.0)
+        );
+    }
+
+    #[test]
+    fn rendered_font_scale_never_exceeds_the_rasterized_size() {
+        assert_eq!(
+            rendered_font_scale(MAX_FONT_SIZE, Relative::new(1.5)),
+            Relative::new(1.0)
+        );
+        assert!(rendered_font_scale(Points::new(21.0), Relative::new(0.5)) < Relative::new(1.0));
     }
 
     #[test]

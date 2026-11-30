@@ -17,10 +17,9 @@ pub(super) struct Particle {
 }
 
 impl Particle {
-    /// The radius the particle currently occupies visually: while a radius
-    /// is easing towards its target, the target bounds the particle so that
-    /// no overlap can appear before the animation finishes.
+    /// The current visible radius. Collision spacing follows the eased radius
+    /// so a target-size change cannot snap particle positions.
     pub(super) fn effective_radius(&self) -> Fpixels {
-        self.radius.max(self.target_radius)
+        self.radius
     }
 }
