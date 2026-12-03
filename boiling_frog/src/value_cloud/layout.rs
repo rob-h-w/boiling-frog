@@ -130,6 +130,16 @@ fn wrap_name(name: &str, max_width: Fpixels) -> String {
     lines.join("\n")
 }
 
+/// Compute the total circular area of all placed tags.
+#[allow(dead_code)]
+pub(super) fn total_particle_area(tags: &[PlacedTag]) -> Spixels {
+    tags.iter()
+        .map(|tag| {
+            (tag.perimeter_radius * tag.perimeter_radius) * Relative::new(std::f64::consts::PI)
+        })
+        .fold(Spixels::ZERO, |area, next| area + next)
+}
+
 pub(super) fn format_value(value: f64, units: &str) -> String {
     if units == "°C" {
         format!("{value:.1}{units}")
@@ -565,12 +575,7 @@ mod tests {
             CLOUD_HEIGHT.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
         let available_area = available_width * available_height;
 
-        let total_particle_area: Spixels = tags
-            .iter()
-            .map(|tag| {
-                (tag.perimeter_radius * tag.perimeter_radius) * Relative::new(std::f64::consts::PI)
-            })
-            .fold(Spixels::ZERO, |area, next| area + next);
+        let total_particle_area = total_particle_area(&tags);
 
         let fraction = total_particle_area.get() / available_area.get();
         println!(
