@@ -545,4 +545,47 @@ mod tests {
                 .all(|tag| tag.value_font_size > tag.name_font_size)
         );
     }
+
+    #[test]
+    fn measures_actual_area_fraction() {
+        // Establish a baseline: how much of the available area do particles
+        // actually occupy with the current layout algorithm?
+        let values: Vec<CloudValue> = (0..10)
+            .map(|index| CloudValue {
+                label: format!("sensor {index}"),
+                value: 20.0 + index as f64 * 8.0,
+                units: "°C".to_string(),
+            })
+            .collect();
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+
+        let available_width =
+            CLOUD_WIDTH.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+        let available_height =
+            CLOUD_HEIGHT.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+        let available_area = available_width * available_height;
+
+        let total_particle_area: Spixels = tags
+            .iter()
+            .map(|tag| {
+                (tag.perimeter_radius * tag.perimeter_radius) * Relative::new(std::f64::consts::PI)
+            })
+            .fold(Spixels::ZERO, |area, next| area + next);
+
+        let fraction = total_particle_area.get() / available_area.get();
+        println!(
+            "Area fraction: {:.4} (target: {:.4}), particles: {}, available: {:.0}",
+            fraction,
+            CIRCLE_AREA_UTILIZATION.get(),
+            tags.len(),
+            available_area.get()
+        );
+        assert!(fraction > 0.0, "particles must occupy some area");
+        assert!(
+            fraction <= CIRCLE_AREA_UTILIZATION.get(),
+            "area fraction {:.4} exceeds utilization {:.4}",
+            fraction,
+            CIRCLE_AREA_UTILIZATION.get()
+        );
+    }
 }
