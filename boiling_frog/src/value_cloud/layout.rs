@@ -595,6 +595,24 @@ mod tests {
     }
 
     #[test]
+    fn target_area_matches_utilization_constant() {
+        // Verify the target area formula: available_area × CIRCLE_AREA_UTILIZATION.
+        let available_width =
+            CLOUD_WIDTH.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+        let available_height =
+            CLOUD_HEIGHT.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
+        let available_area = available_width * available_height;
+        let expected_target = available_area * CIRCLE_AREA_UTILIZATION;
+
+        // The target area should be 90% of the available area.
+        assert!(
+            (expected_target.get() - 65318.4).abs() < 1.0,
+            "expected ~65318.4, got {:.1}",
+            expected_target.get()
+        );
+    }
+
+    #[test]
     fn total_particle_area_computes_correct_sum() {
         // Verify the helper computes π × r² for each tag and sums correctly.
         let tags = vec![
