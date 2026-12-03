@@ -231,11 +231,32 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
+    // Compute total value for proportional area distribution.
+    let total_value: f64 = ordered.iter().map(|v| v.value).sum();
+    let target_area = available_area * CIRCLE_AREA_UTILIZATION;
+
+    // Compute base proportional radii: each particle gets
+    // area = (value / total_value) × target_area,
+    // radius = sqrt(area / π).
+    let mut proportional_radii: Vec<Fpixels> = ordered
+        .iter()
+        .map(|value| {
+            let particle_area = (value.value / total_value) * target_area.get();
+            let area_in_spixels = particle_area * std::f64::consts::PI;
+            Fpixels::sqrt_area(Spixels::new(area_in_spixels))
+        })
+        .collect();
+
     let (targets, geometries) = loop {
         let geometries: Vec<_> = ordered
             .iter()
             .zip(&value_fonts)
-            .map(|(value, font)| tag_geometry(value, *font, width))
+            .zip(&proportional_radii)
+            .map(|((value, font), radius)| {
+                let mut geometry = tag_geometry(value, *font, width);
+                geometry.perimeter_radius = *radius;
+                geometry
+            })
             .collect();
         let circular_area: Spixels = geometries
             .iter()
@@ -264,6 +285,10 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
             && let Some(targets) = packed
         {
             break (targets, geometries);
+        }
+        // Scale all radii down uniformly and retry.
+        for radius in proportional_radii.iter_mut() {
+            *radius = *radius * Relative::new(0.88);
         }
         for font in &mut value_fonts {
             *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
