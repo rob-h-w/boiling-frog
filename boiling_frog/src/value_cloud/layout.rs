@@ -295,9 +295,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
                     })
                     .collect();
                 (
-                    std::iter::repeat(Point { x: cx, y: cy })
-                        .take(geometries.len())
-                        .collect(),
+                    std::iter::repeat_n(Point { x: cx, y: cy }, geometries.len()).collect(),
                     geometries,
                 )
             }
