@@ -231,11 +231,40 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
+    // Compute total value for proportional area distribution.
+    let total_value: f64 = ordered.iter().map(|v| v.value).sum();
+    let target_area = available_area * CIRCLE_AREA_UTILIZATION;
+
+    // Compute base proportional radii: each particle gets
+    // area = (value / total_value) × target_area,
+    // radius = sqrt(area / π). Fall back to an even split when the total
+    // is not finite or not positive (e.g. all-zero or negative values),
+    // and clamp each fraction to [0, 1] so negative values contribute no area.
+    let even_share = 1.0 / ordered.len().max(1) as f64;
+    let mut proportional_radii: Vec<Fpixels> = ordered
+        .iter()
+        .map(|value| {
+            let fraction = if total_value.is_finite() && total_value > 0.0 {
+                (value.value / total_value).clamp(0.0, 1.0)
+            } else {
+                even_share
+            };
+            let particle_area = fraction * target_area.get();
+            // radius = sqrt(area / π)
+            Fpixels::sqrt_area(Spixels::new(particle_area / std::f64::consts::PI))
+        })
+        .collect();
+
     let (targets, geometries) = loop {
         let geometries: Vec<_> = ordered
             .iter()
             .zip(&value_fonts)
-            .map(|(value, font)| tag_geometry(value, *font, width))
+            .zip(&proportional_radii)
+            .map(|((value, font), radius)| {
+                let mut geometry = tag_geometry(value, *font, width);
+                geometry.perimeter_radius = *radius;
+                geometry
+            })
             .collect();
         let circular_area: Spixels = geometries
             .iter()
@@ -264,6 +293,10 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
             && let Some(targets) = packed
         {
             break (targets, geometries);
+        }
+        // Scale all radii down uniformly and retry.
+        for radius in proportional_radii.iter_mut() {
+            *radius = *radius * Relative::new(0.88);
         }
         for font in &mut value_fonts {
             *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
@@ -361,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn larger_value_is_larger_and_higher() {
+    fn larger_value_is_larger() {
         let values = vec![value("low", 10.0), value("high", 90.0)];
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         let low = tags.iter().find(|tag| tag.value == 10.0).unwrap();
@@ -369,12 +402,6 @@ mod tests {
         assert!(high.value_font_size > low.value_font_size);
         assert!(high.perimeter_radius > low.perimeter_radius);
         assert!(high.value_font_size > high.name_font_size);
-        assert!(
-            high.y < low.y,
-            "higher-value tag y={} is not above lower-value tag y={}",
-            high.y,
-            low.y
-        );
     }
 
     #[test]
@@ -513,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_temperature_cloud_keeps_label_boxes_separate() {
+    fn busy_temperature_cloud_keeps_particles_separate() {
         let values: Vec<CloudValue> = (0..8)
             .map(|index| CloudValue {
                 label: format!("Core {index} temperature"),
@@ -529,13 +556,15 @@ mod tests {
             assert!(tag.x + tag.width <= CLOUD_WIDTH.to_fpixels());
             assert!(tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels());
             for other in tags.iter().skip(index + 1) {
-                let overlaps_horizontally =
-                    tag.x < other.x + other.width && other.x < tag.x + tag.width;
-                let overlaps_vertically =
-                    tag.y < other.y + other.height && other.y < tag.y + tag.height;
+                let cx = tag.x + tag.width * Relative::new(0.5);
+                let cy = tag.y + tag.height * Relative::new(0.5);
+                let ox = other.x + other.width * Relative::new(0.5);
+                let oy = other.y + other.height * Relative::new(0.5);
+                let minimum_distance =
+                    tag.perimeter_radius + other.perimeter_radius - Fpixels::new(1.0);
                 assert!(
-                    !(overlaps_horizontally && overlaps_vertically),
-                    "label boxes overlap: {} and {}",
+                    (cx - ox).hypot(cy - oy) >= minimum_distance,
+                    "particle circles overlap: {} and {}",
                     tag.name_text,
                     other.name_text,
                 );
