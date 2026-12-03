@@ -1,4 +1,4 @@
-use super::cloud_model::particle_arrangement::{ParticleSpec, layout_targets};
+use super::cloud_model::particle_arrangement::{ParticleSpec, Point, layout_targets};
 use std::collections::HashMap;
 
 use crate::typed;
@@ -255,52 +255,107 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
-    let (targets, geometries) = loop {
+    // If any font is already below MIN_DENSE_FONT_SIZE after initial
+    // proportional scaling, skip the packing loop and fall back to dense
+    // layout (all tags placed with minimum font).
+    let lowest_initial_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
+    let (targets, geometries) = if lowest_initial_font <= MIN_DENSE_FONT_SIZE {
+        // Dense fallback: use minimum font for all tags.
         let geometries: Vec<_> = ordered
             .iter()
-            .zip(&value_fonts)
             .zip(&proportional_radii)
-            .map(|((value, font), radius)| {
-                let mut geometry = tag_geometry(value, *font, width);
+            .map(|(value, radius)| {
+                let mut geometry = tag_geometry(value, MIN_DENSE_FONT_SIZE, width);
                 geometry.perimeter_radius = *radius;
                 geometry
             })
             .collect();
-        let circular_area: Spixels = geometries
-            .iter()
-            .map(|geometry| {
-                (geometry.perimeter_radius * geometry.perimeter_radius)
-                    * Relative::new(std::f64::consts::PI)
-            })
-            .fold(Spixels::ZERO, |area, next| area + next);
-        let lowest_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
         let specs: Vec<_> = geometries
             .iter()
-            .zip(&ordered)
             .zip(&ids)
-            .map(|((geometry, _value), id)| ParticleSpec {
+            .map(|(geometry, id)| ParticleSpec {
                 id: id.clone(),
                 radius: geometry.perimeter_radius,
             })
             .collect();
         let packed = layout_targets(&specs, width, height);
-        if circular_area <= available_area * CIRCLE_AREA_UTILIZATION
-            && let Some(targets) = packed
-        {
-            break (targets, geometries);
+        match packed {
+            Some(targets) => (targets, geometries),
+            None => {
+                // Absolute fallback: place tags at center with min font.
+                let cx = width.to_fpixels() / Relative::new(2.0);
+                let cy = height.to_fpixels() / Relative::new(2.0);
+                let geometries: Vec<_> = ordered
+                    .iter()
+                    .zip(&proportional_radii)
+                    .map(|(value, radius)| {
+                        let mut geometry = tag_geometry(value, MIN_DENSE_FONT_SIZE, width);
+                        geometry.perimeter_radius = *radius;
+                        geometry
+                    })
+                    .collect();
+                (
+                    std::iter::repeat(Point { x: cx, y: cy })
+                        .take(geometries.len())
+                        .collect(),
+                    geometries,
+                )
+            }
         }
-        if lowest_font <= MIN_DENSE_FONT_SIZE
-            && let Some(targets) = packed
-        {
-            break (targets, geometries);
-        }
-        // Scale all radii down uniformly and retry.
-        for radius in proportional_radii.iter_mut() {
-            *radius = *radius * Relative::new(0.88);
-        }
-        for font in &mut value_fonts {
-            *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
-        }
+    } else {
+        // Normal path: pack with proportional radii, shrinking if needed.
+        let (targets, geometries) = loop {
+            let geometries: Vec<_> = ordered
+                .iter()
+                .zip(&value_fonts)
+                .zip(&proportional_radii)
+                .map(|((value, font), radius)| {
+                    let mut geometry = tag_geometry(value, *font, width);
+                    geometry.perimeter_radius = *radius;
+                    geometry
+                })
+                .collect();
+            let circular_area: Spixels = geometries
+                .iter()
+                .map(|geometry| {
+                    (geometry.perimeter_radius * geometry.perimeter_radius)
+                        * Relative::new(std::f64::consts::PI)
+                })
+                .fold(Spixels::ZERO, |area, next| area + next);
+            let lowest_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
+            let specs: Vec<_> = geometries
+                .iter()
+                .zip(&ordered)
+                .zip(&ids)
+                .map(|((geometry, _value), id)| ParticleSpec {
+                    id: id.clone(),
+                    radius: geometry.perimeter_radius,
+                })
+                .collect();
+            let packed = layout_targets(&specs, width, height);
+            if circular_area <= available_area * CIRCLE_AREA_UTILIZATION
+                && let Some(targets) = packed
+            {
+                break (targets, geometries);
+            }
+            if lowest_font <= MIN_DENSE_FONT_SIZE
+                && let Some(targets) = packed
+            {
+                // Clamp fonts to MIN_DENSE_FONT_SIZE before breaking.
+                for font in &mut value_fonts {
+                    *font = (*font * Relative::new(0.88)).max(MIN_DENSE_FONT_SIZE);
+                }
+                break (targets, geometries);
+            }
+            // Scale all radii down uniformly and retry.
+            for radius in proportional_radii.iter_mut() {
+                *radius = *radius * Relative::new(0.88);
+            }
+            for font in &mut value_fonts {
+                *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
+            }
+        };
+        (targets, geometries)
     };
 
     ordered
