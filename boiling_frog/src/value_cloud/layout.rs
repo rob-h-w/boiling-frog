@@ -593,4 +593,50 @@ mod tests {
             CIRCLE_AREA_UTILIZATION.get()
         );
     }
+
+    #[test]
+    fn total_particle_area_computes_correct_sum() {
+        // Verify the helper computes π × r² for each tag and sums correctly.
+        let tags = vec![
+            PlacedTag {
+                id: "a".to_string(),
+                value: 0.0,
+                name_text: "a".to_string(),
+                value_text: "0".to_string(),
+                name_font_size: Points::new(12.0),
+                name_line_count: 1,
+                value_font_size: Points::new(12.0),
+                perimeter_radius: Fpixels::new(10.0),
+                x: Fpixels::ZERO,
+                y: Fpixels::ZERO,
+                width: Fpixels::new(20.0),
+                height: Fpixels::new(20.0),
+            },
+            PlacedTag {
+                id: "b".to_string(),
+                value: 0.0,
+                name_text: "b".to_string(),
+                value_text: "0".to_string(),
+                name_font_size: Points::new(12.0),
+                name_line_count: 1,
+                value_font_size: Points::new(12.0),
+                perimeter_radius: Fpixels::new(20.0),
+                x: Fpixels::new(50.0),
+                y: Fpixels::new(50.0),
+                width: Fpixels::new(40.0),
+                height: Fpixels::new(40.0),
+            },
+        ];
+        let expected = (Relative::new(std::f64::consts::PI)
+            * (Fpixels::new(10.0) * Fpixels::new(10.0))
+            + Relative::new(std::f64::consts::PI) * (Fpixels::new(20.0) * Fpixels::new(20.0)))
+        .get();
+        let actual = total_particle_area(&tags).get();
+        assert!(
+            (actual - expected).abs() < 1.0e-10,
+            "expected {:.6}, got {:.6}",
+            expected,
+            actual
+        );
+    }
 }
