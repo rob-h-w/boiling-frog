@@ -5,7 +5,13 @@ laptop/desktop. It relies
 on [Alex Murray's Indicator Sensors](https://github.com/alexmurray/indicator-sensors) to retrieve
 the data it displays.
 
-The app is built purely using Rust code & the Rust toolchain. Installation and other utillities
+Gtk uses glib, pango, gdk-pixbuf and cairo, so this must be available before building. On Debian/Ubuntu, this can be installed via:
+
+```bash
+sudo apt-get install libgtk-4-dev libglib2.0-dev libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-0
+```
+
+The app is built purely using Rust code & the Rust toolchain. Installation and other utilities
 are handled by a `Makefile`.
 
 ### Debug Build
