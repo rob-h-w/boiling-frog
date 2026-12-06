@@ -1,5 +1,4 @@
 use super::cloud_model::particle_arrangement::{ParticleSpec, Point, layout_targets};
-use std::collections::HashMap;
 
 use crate::typed;
 use crate::value_cloud::cloud_model::types::*;
@@ -11,7 +10,6 @@ const MIN_CLOUD_DIMENSION: Pixels = CLOUD_WIDTH.min(CLOUD_HEIGHT);
 
 typed! { MIN_FONT_SIZE: Points = 10.0 }
 typed! { pub(super) MAX_FONT_SIZE: Points = 42.0 }
-typed! { MIN_DENSE_FONT_SIZE: Points = 2.0 }
 
 typed! { PANEL_PADDING: Relative = 12.0/240.0 }
 typed! { TAG_PERIMETER_PADDING: Relative = 10.2/240.0 }
@@ -27,7 +25,6 @@ const CALIBRATION_PX_PER_PT: Relative = Relative::new(2.0);
 /// scales uniformly with the font, the relative layout is static at any
 /// scale and only needs to be measured once per particle.
 const WRAP_REFERENCE_FONT: Points = Points::new(MAX_FONT_SIZE.get() * NAME_FONT_RATIO.get());
-const LOGARITHMIC_CONTRAST: f64 = 190.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudValue {
@@ -46,6 +43,7 @@ pub struct PlacedTag {
     pub name_line_count: usize,
     pub value_font_size: Points,
     pub perimeter_radius: Fpixels,
+    pub scale: Relative,
     pub x: Fpixels,
     pub y: Fpixels,
     pub width: Fpixels,
@@ -75,19 +73,6 @@ pub(super) fn finite_value_range(values: &[CloudValue]) -> Option<(f64, f64)> {
     }
 
     (minimum.is_finite() && maximum.is_finite()).then_some((minimum, maximum))
-}
-
-/// Assumes the value range begins at 0.
-fn logarithmic_font_size(value: f64, minimum: f64, maximum: f64) -> Points {
-    if (maximum - minimum).abs() <= f64::EPSILON {
-        return (MIN_FONT_SIZE + MAX_FONT_SIZE) / Relative::new(2.0);
-    }
-
-    let normalized = ((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0);
-    let contrasted = 1.0
-        - (1.0 + LOGARITHMIC_CONTRAST * (1.0 - normalized)).ln()
-            / (1.0 + LOGARITHMIC_CONTRAST).ln();
-    MIN_FONT_SIZE + (MAX_FONT_SIZE - MIN_FONT_SIZE) * Relative::new(contrasted)
 }
 
 fn wrap_name(name: &str, max_width: Fpixels) -> String {
@@ -240,9 +225,9 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         return Vec::new();
     }
 
-    let Some((minimum, maximum)) = finite_value_range(values) else {
+    if finite_value_range(values).is_none() {
         return Vec::new();
-    };
+    }
 
     let mut ordered: Vec<&CloudValue> = values
         .iter()
@@ -255,17 +240,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
             .then_with(|| left.label.cmp(&right.label))
     });
 
-    let mut value_fonts: Vec<Points> = ordered
-        .iter()
-        .map(|value| logarithmic_font_size(value.value, minimum, maximum))
-        .collect();
-
-    let available_width =
-        width.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-    let available_height =
-        height.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-    let available_area = available_width * available_height;
-    let mut id_counts = HashMap::<String, usize>::new();
+    let mut id_counts = std::collections::HashMap::<String, usize>::new();
     let ids: Vec<String> = ordered
         .iter()
         .map(|value| {
@@ -277,7 +252,6 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
-    // Calibrate the fixed font size P and measure geometry radii at P.
     let panel_area = width.to_fpixels() * height.to_fpixels();
     let calibration_font = calibration_font_size(values, panel_area);
     let geometry_radii: Vec<Fpixels> = ordered
@@ -288,9 +262,8 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         .collect();
 
     // Proportional factor fᵢ = |valueᵢ|² / max(|values|)² ∈ [0, 1].
-    // For the all-zero case this factor is not used (Step 3 fallback handles it).
     let max_abs = ordered.iter().map(|v| v.value.abs()).fold(0.0, f64::max);
-    let mut proportional_radii: Vec<Fpixels> = ordered
+    let proportional_radii: Vec<Fpixels> = ordered
         .iter()
         .zip(&geometry_radii)
         .map(|(value, radius)| {
@@ -302,8 +275,6 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
-    // Packed radii: scale proportional radii by k so total packed area =
-    // CIRCLE_AREA_UTILIZATION × panel area. k ∈ [0, 1] by calibration.
     let target_area = panel_area * CIRCLE_AREA_UTILIZATION;
     let total_proportional_area = proportional_radii
         .iter()
@@ -322,136 +293,56 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         // All-zero fallback: equal radius so total packed area is preserved.
         let n = ordered.len().max(1) as f64;
         let equal = Fpixels::sqrt_area(target_area / Relative::new(n * std::f64::consts::PI));
-        for radius in &mut packed_radii {
-            *radius = equal;
-        }
+        packed_radii.fill(equal);
     }
 
-    // If any font is already below MIN_DENSE_FONT_SIZE after initial
-    // proportional scaling, skip the packing loop and fall back to dense
-    // layout (all tags placed with minimum font).
-    let lowest_initial_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
-    let (targets, geometries) = if lowest_initial_font <= MIN_DENSE_FONT_SIZE {
-        // Dense fallback: use minimum font for all tags.
-        let geometries: Vec<_> = ordered
-            .iter()
-            .zip(&packed_radii)
-            .map(|(value, radius)| {
-                let mut geometry =
-                    tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
-                geometry.perimeter_radius = *radius;
-                geometry
-            })
-            .collect();
-        let specs: Vec<_> = geometries
-            .iter()
-            .zip(&ids)
-            .map(|(geometry, id)| ParticleSpec {
-                id: id.clone(),
-                radius: geometry.perimeter_radius,
-            })
-            .collect();
-        let packed = layout_targets(&specs, width, height);
-        match packed {
-            Some(targets) => (targets, geometries),
-            None => {
-                // Absolute fallback: place tags at center with min font.
-                let cx = width.to_fpixels() / Relative::new(2.0);
-                let cy = height.to_fpixels() / Relative::new(2.0);
-                let geometries: Vec<_> = ordered
-                    .iter()
-                    .zip(&packed_radii)
-                    .map(|(value, radius)| {
-                        let mut geometry =
-                            tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
-                        geometry.perimeter_radius = *radius;
-                        geometry
-                    })
-                    .collect();
-                (
-                    std::iter::repeat_n(Point { x: cx, y: cy }, geometries.len()).collect(),
-                    geometries,
-                )
-            }
-        }
-    } else {
-        // Normal path: pack with proportional radii, shrinking if needed.
-        let (targets, geometries) = loop {
-            let geometries: Vec<_> = ordered
-                .iter()
-                .zip(&value_fonts)
-                .zip(&packed_radii)
-                .map(|((value, font), radius)| {
-                    let mut geometry = tag_geometry(value, *font, width, PX_PER_PT_AT_SCALE_1);
-                    geometry.perimeter_radius = *radius;
-                    geometry
-                })
-                .collect();
-            let circular_area: Spixels = geometries
-                .iter()
-                .map(|geometry| {
-                    (geometry.perimeter_radius * geometry.perimeter_radius)
-                        * Relative::new(std::f64::consts::PI)
-                })
-                .fold(Spixels::ZERO, |area, next| area + next);
-            let lowest_font = value_fonts.iter().copied().fold(MAX_FONT_SIZE, Points::min);
-            let specs: Vec<_> = geometries
-                .iter()
-                .zip(&ordered)
-                .zip(&ids)
-                .map(|((geometry, _value), id)| ParticleSpec {
-                    id: id.clone(),
-                    radius: geometry.perimeter_radius,
-                })
-                .collect();
-            let packed = layout_targets(&specs, width, height);
-            if circular_area <= available_area * CIRCLE_AREA_UTILIZATION
-                && let Some(targets) = packed
-            {
-                break (targets, geometries);
-            }
-            if lowest_font <= MIN_DENSE_FONT_SIZE
-                && let Some(targets) = packed
-            {
-                // Clamp fonts to MIN_DENSE_FONT_SIZE before breaking.
-                for font in &mut value_fonts {
-                    *font = (*font * Relative::new(0.88)).max(MIN_DENSE_FONT_SIZE);
-                }
-                break (targets, geometries);
-            }
-            // Scale all radii down uniformly and retry.
-            for radius in packed_radii.iter_mut() {
-                *radius = *radius * Relative::new(0.88);
-            }
-            for font in &mut value_fonts {
-                *font = (*font * Relative::new(0.88)).max(Points::new(0.25));
-            }
-        };
-        (targets, geometries)
-    };
+    // Pack with packed radii, then place with the non-overlap check.
+    let geometries: Vec<_> = ordered
+        .iter()
+        .zip(&packed_radii)
+        .map(|(value, radius)| {
+            let mut geometry = tag_geometry(value, calibration_font, width, CALIBRATION_PX_PER_PT);
+            geometry.perimeter_radius = *radius;
+            geometry
+        })
+        .collect();
+    let specs: Vec<_> = geometries
+        .iter()
+        .zip(&ids)
+        .map(|(geometry, id)| ParticleSpec {
+            id: id.clone(),
+            radius: geometry.perimeter_radius,
+        })
+        .collect();
+    // Stray is allowed outside the panel (no margins enforced): when packing
+    // fails, fall back to the in-panel center arrangement.
+    let targets = layout_targets(&specs, width, height).unwrap_or_else(|| {
+        let cx = width.to_fpixels() / Relative::new(2.0);
+        let cy = height.to_fpixels() / Relative::new(2.0);
+        std::iter::repeat_n(Point { x: cx, y: cy }, geometries.len()).collect()
+    });
 
+    let k_rel = Relative::new(k);
     ordered
         .into_iter()
-        .zip(value_fonts)
         .zip(geometries)
         .zip(targets)
         .zip(ids)
-        .map(
-            |((((value, value_font), geometry), target), id)| PlacedTag {
-                id,
-                value: value.value,
-                name_text: geometry.name_text,
-                value_text: geometry.value_text,
-                name_font_size: geometry.name_font_size,
-                name_line_count: geometry.name_line_count,
-                value_font_size: value_font,
-                perimeter_radius: geometry.perimeter_radius,
-                x: target.x - geometry.width * Relative::new(0.5),
-                y: target.y - geometry.height * Relative::new(0.5),
-                width: geometry.width,
-                height: geometry.height,
-            },
-        )
+        .map(|(((value, geometry), target), id)| PlacedTag {
+            id,
+            value: value.value,
+            name_text: geometry.name_text,
+            value_text: geometry.value_text,
+            name_font_size: geometry.name_font_size,
+            name_line_count: geometry.name_line_count,
+            value_font_size: calibration_font,
+            perimeter_radius: geometry.perimeter_radius,
+            scale: k_rel,
+            x: target.x - geometry.width * Relative::new(0.5),
+            y: target.y - geometry.height * Relative::new(0.5),
+            width: geometry.width,
+            height: geometry.height,
+        })
         .collect()
 }
 
@@ -465,18 +356,6 @@ mod tests {
             value,
             units: "°C".to_string(),
         }
-    }
-
-    #[test]
-    fn logarithmic_font_sizes_accentuate_high_values() {
-        let low = logarithmic_font_size(0.0, 0.0, 100.0);
-        let middle = logarithmic_font_size(50.0, 0.0, 100.0);
-        let high = logarithmic_font_size(100.0, 0.0, 100.0);
-
-        assert!(low < middle && middle < high);
-        assert!(high - middle > middle - low);
-        assert_eq!(high, MAX_FONT_SIZE);
-        assert_eq!(logarithmic_font_size(50.0, 50.0, 50.0), Points::new(26.0));
     }
 
     #[test]
@@ -522,12 +401,7 @@ mod tests {
         let first = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         let second = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         assert_eq!(first, second);
-        assert!(first.iter().all(|tag| {
-            tag.x >= Fpixels::ZERO
-                && tag.y >= Fpixels::ZERO
-                && tag.x + tag.width <= CLOUD_WIDTH.to_fpixels()
-                && tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels()
-        }));
+        // Stray outside the panel is allowed (no margins enforced).
     }
 
     #[test]
@@ -536,9 +410,9 @@ mod tests {
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         let low = tags.iter().find(|tag| tag.value == 10.0).unwrap();
         let high = tags.iter().find(|tag| tag.value == 90.0).unwrap();
-        assert!(high.value_font_size > low.value_font_size);
         assert!(high.perimeter_radius > low.perimeter_radius);
         assert!(high.value_font_size > high.name_font_size);
+        assert!(low.value_font_size == high.value_font_size);
     }
 
     #[test]
@@ -658,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn dense_layout_returns_every_tag_inside_the_panel() {
+    fn dense_layout_returns_every_tag_in_a_two_phase_arrangement() {
         let values: Vec<CloudValue> = (0..20)
             .map(|index| CloudValue {
                 label: format!("sensor {index}"),
@@ -668,12 +542,7 @@ mod tests {
             .collect();
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
         assert_eq!(tags.len(), values.len());
-        assert!(tags.iter().all(|tag| {
-            tag.x >= Fpixels::ZERO
-                && tag.y >= Fpixels::ZERO
-                && tag.x + tag.width <= CLOUD_WIDTH.to_fpixels()
-                && tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels()
-        }));
+        // Stray outside the panel is allowed (no margins enforced).
     }
 
     #[test]
@@ -689,9 +558,7 @@ mod tests {
 
         assert_eq!(tags.len(), values.len());
         for (index, tag) in tags.iter().enumerate() {
-            assert!(tag.x >= Fpixels::ZERO && tag.y >= Fpixels::ZERO);
-            assert!(tag.x + tag.width <= CLOUD_WIDTH.to_fpixels());
-            assert!(tag.y + tag.height <= CLOUD_HEIGHT.to_fpixels());
+            // Stray outside the panel is allowed (no margins enforced).
             for other in tags.iter().skip(index + 1) {
                 let cx = tag.x + tag.width * Relative::new(0.5);
                 let cy = tag.y + tag.height * Relative::new(0.5);
@@ -735,45 +602,30 @@ mod tests {
             .collect();
         let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
 
-        let available_width =
-            CLOUD_WIDTH.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-        let available_height =
-            CLOUD_HEIGHT.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-        let available_area = available_width * available_height;
-
+        let panel_area = CLOUD_WIDTH.to_fpixels() * CLOUD_HEIGHT.to_fpixels();
         let total_particle_area = total_particle_area(&tags);
-
-        let fraction = total_particle_area.get() / available_area.get();
-        println!(
-            "Area fraction: {:.4} (target: {:.4}), particles: {}, available: {:.0}",
-            fraction,
-            CIRCLE_AREA_UTILIZATION.get(),
-            tags.len(),
-            available_area.get()
-        );
-        assert!(fraction > 0.0, "particles must occupy some area");
+        let expected = panel_area * CIRCLE_AREA_UTILIZATION;
         assert!(
-            fraction <= CIRCLE_AREA_UTILIZATION.get(),
-            "area fraction {:.4} exceeds utilization {:.4}",
-            fraction,
-            CIRCLE_AREA_UTILIZATION.get()
+            (total_particle_area.get() - expected.get()).abs() < 1.0,
+            "total particle area {:.1} differs from constant target {:.1}",
+            total_particle_area.get(),
+            expected.get()
+        );
+        assert!(
+            total_particle_area.get() > 0.0,
+            "particles must occupy some area"
         );
     }
 
     #[test]
     fn target_area_matches_utilization_constant() {
-        // Verify the target area formula: available_area × CIRCLE_AREA_UTILIZATION.
-        let available_width =
-            CLOUD_WIDTH.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-        let available_height =
-            CLOUD_HEIGHT.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
-        let available_area = available_width * available_height;
-        let expected_target = available_area * CIRCLE_AREA_UTILIZATION;
+        // Verify the target area formula: panel_area × CIRCLE_AREA_UTILIZATION.
+        let panel_area = CLOUD_WIDTH.to_fpixels() * CLOUD_HEIGHT.to_fpixels();
+        let expected_target = panel_area * CIRCLE_AREA_UTILIZATION;
 
-        // The target area should be 90% of the available area.
         assert!(
-            (expected_target.get() - 65318.4).abs() < 1.0,
-            "expected ~65318.4, got {:.1}",
+            (expected_target.get() - 77760.0).abs() < 1.0,
+            "expected ~77760.0, got {:.1}",
             expected_target.get()
         );
     }
@@ -791,6 +643,7 @@ mod tests {
                 name_line_count: 1,
                 value_font_size: Points::new(12.0),
                 perimeter_radius: Fpixels::new(10.0),
+                scale: Relative::new(1.0),
                 x: Fpixels::ZERO,
                 y: Fpixels::ZERO,
                 width: Fpixels::new(20.0),
@@ -805,6 +658,7 @@ mod tests {
                 name_line_count: 1,
                 value_font_size: Points::new(12.0),
                 perimeter_radius: Fpixels::new(20.0),
+                scale: Relative::new(1.0),
                 x: Fpixels::new(50.0),
                 y: Fpixels::new(50.0),
                 width: Fpixels::new(40.0),

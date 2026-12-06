@@ -228,6 +228,7 @@ mod tests {
             name_line_count: 1,
             value_font_size: super::super::cloud_model::types::Points::new(20.0),
             perimeter_radius: Fpixels::new(perimeter_radius),
+            scale: Relative::new(1.0),
             x: Fpixels::ZERO,
             y: Fpixels::ZERO,
             width: Fpixels::new(width),

@@ -15,16 +15,6 @@ fn pango_size(font_size: Points) -> i32 {
     (font_size.get() * 2.0).round() as i32 * 512
 }
 
-fn perimeter_scale(radius: Fpixels, perimeter_radius: Fpixels) -> Relative {
-    if perimeter_radius <= Fpixels::new(f64::EPSILON) {
-        Relative::new(1.0)
-    } else {
-        (radius / perimeter_radius)
-            .max(Relative::new(0.0))
-            .min(Relative::new(1.0))
-    }
-}
-
 // Text is rasterized once per content change at the maximum layout size.
 // Animation can only scale it down, never above its rasterized size.
 const BASE_FONT_SIZE_PT: Points = MAX_FONT_SIZE;
@@ -70,7 +60,7 @@ impl RenderTag {
                 x: tag.x + tag.width * Relative::new(0.5),
                 y: tag.y + tag.height * Relative::new(0.5),
             },
-            scale: Relative::new(1.0),
+            scale: tag.scale,
         }
     }
 
@@ -136,11 +126,13 @@ impl RenderTag {
         self.name_font_size = tag.name_font_size;
         self.value_font_size = tag.value_font_size;
         self.perimeter_radius = tag.perimeter_radius;
+        self.scale = tag.scale;
     }
 
     pub(super) fn update_pose(&mut self, center: Point, radius: Fpixels) {
         self.center = center;
-        self.scale = perimeter_scale(radius, self.perimeter_radius);
+        self.scale = self.scale.min(Relative::new(1.0));
+        let _ = radius;
     }
 
     pub(super) fn text_rect(
@@ -202,23 +194,6 @@ mod tests {
                 font / BASE_FONT_SIZE_PT * scale
             );
         }
-    }
-
-    #[test]
-    fn label_scale_matches_particle_perimeter_scale() {
-        let radius = Fpixels::new(30.0);
-        let perimeter_radius = Fpixels::new(60.0);
-        let scale = perimeter_scale(radius, perimeter_radius);
-        assert_eq!(scale, Relative::new(0.5));
-        assert_eq!(perimeter_radius * scale, radius);
-    }
-
-    #[test]
-    fn particle_scale_never_exceeds_its_maximum_size() {
-        assert_eq!(
-            perimeter_scale(Fpixels::new(120.0), Fpixels::new(60.0)),
-            Relative::new(1.0)
-        );
     }
 
     #[test]

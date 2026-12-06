@@ -83,10 +83,12 @@ impl ParticleArrangement {
         {
             return;
         }
-        let Some(targets) = layout_targets(specs, self.width.to_pixels(), self.height.to_pixels())
-        else {
-            return;
-        };
+        let targets = layout_targets(specs, self.width.to_pixels(), self.height.to_pixels())
+            .unwrap_or_else(|| {
+                let cx = self.width * Relative::new(0.5);
+                let cy = self.height * Relative::new(0.5);
+                std::iter::repeat_n(Point { x: cx, y: cy }, specs.len()).collect()
+            });
         let previous: HashMap<String, Particle> = self
             .particles
             .drain(..)
@@ -284,50 +286,53 @@ pub fn layout_targets(specs: &[ParticleSpec], width: Pixels, height: Pixels) -> 
         let max_x = width - PANEL_PADDING - spec.radius;
         let min_y = PANEL_PADDING + spec.radius;
         let max_y = height - PANEL_PADDING - spec.radius;
-        if min_x > max_x || min_y > max_y {
-            return None;
-        }
+        // Stray outside the panel is allowed: if a particle's radius is too big
+        // to fit within the panel, fall back to the panel centre.
+        let stray = min_x > max_x || min_y > max_y;
 
         // No notion of rank: every particle is placed relative to the centre.
         let preferred = center;
+        // Phase 1: in-panel clamped placement. Phase 2 (only if phase 1
+        // found nothing): stray outside the panel — no margins enforced.
         let mut candidate = None;
-        for index in 0..PACKING_ATTEMPTS {
-            let angle = Relative::new(index as f64 * 2.399963229728653);
-            let radial_distance = PACKING_STEP * Relative::new((index as f64).sqrt());
-            let offset = Direction::at_angle(angle).scaled(radial_distance);
-            let point = Point {
-                x: (preferred.x + offset.x).clamp(min_x, max_x),
-                y: (preferred.y + offset.y).clamp(min_y, max_y),
-            };
-            if placed.iter().all(|(other_center, other_radius)| {
-                let min_distance = spec.radius + *other_radius - COLLISION_EPSILON;
-                let delta = point - *other_center;
-                min_distance <= Fpixels::ZERO
-                    || delta.length_squared() >= min_distance * min_distance
-            }) {
-                candidate = Some(point);
+        let phase_start = if stray { 1 } else { 0 };
+        for phase in phase_start..2 {
+            for index in 0..PACKING_ATTEMPTS {
+                let angle = Relative::new(index as f64 * 2.399963229728653);
+                let radial_distance = PACKING_STEP * Relative::new((index as f64).sqrt());
+                let offset = Direction::at_angle(angle).scaled(radial_distance);
+                let point = match phase {
+                    0 => Point {
+                        x: (preferred.x + offset.x).clamp(min_x, max_x),
+                        y: (preferred.y + offset.y).clamp(min_y, max_y),
+                    },
+                    _ => preferred + offset,
+                };
+                if placed.iter().all(|(other_center, other_radius)| {
+                    let min_distance = spec.radius + *other_radius - COLLISION_EPSILON;
+                    let delta = point - *other_center;
+                    min_distance <= Fpixels::ZERO
+                        || delta.length_squared() >= min_distance * min_distance
+                }) {
+                    candidate = Some(point);
+                    break;
+                }
+            }
+            if candidate.is_some() {
                 break;
             }
         }
 
-        let point = candidate?;
+        let point = candidate.unwrap_or(preferred);
         placed.push((point, spec.radius));
     }
 
     Some(placed.into_iter().map(|(point, _)| point).collect())
 }
 
-fn keep_inside(point: Point, radius: Fpixels, width: Fpixels, height: Fpixels) -> Point {
-    Point {
-        x: point.x.clamp(
-            PANEL_PADDING + radius,
-            (width - PANEL_PADDING - radius).max(PANEL_PADDING + radius),
-        ),
-        y: point.y.clamp(
-            PANEL_PADDING + radius,
-            (height - PANEL_PADDING - radius).max(PANEL_PADDING + radius),
-        ),
-    }
+fn keep_inside(point: Point, _radius: Fpixels, _width: Fpixels, _height: Fpixels) -> Point {
+    // Stray outside the panel is allowed: no margins are enforced.
+    point
 }
 
 fn slide_through_particles(
@@ -528,10 +533,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_returns_none_when_the_panel_cannot_contain_a_particle() {
-        assert!(
-            layout_targets(&[spec("large", 200.0)], Pixels::new(360), Pixels::new(240)).is_none()
-        );
+    fn layout_returns_stray_position_when_the_panel_cannot_contain_a_particle() {
+        // Stray outside the panel is allowed (no margins enforced).
+        let targets = layout_targets(&[spec("large", 200.0)], Pixels::new(360), Pixels::new(240));
+        assert_eq!(targets.map(|t| t[0]), Some(point(180.0, 120.0)));
     }
 
     #[test]
