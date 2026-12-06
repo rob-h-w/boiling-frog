@@ -302,6 +302,31 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
+    // Packed radii: scale proportional radii by k so total packed area =
+    // CIRCLE_AREA_UTILIZATION × panel area. k ∈ [0, 1] by calibration.
+    let target_area = panel_area * CIRCLE_AREA_UTILIZATION;
+    let total_proportional_area = proportional_radii
+        .iter()
+        .map(|radius| (*radius * *radius) * Relative::new(std::f64::consts::PI))
+        .fold(Spixels::ZERO, |area, next| area + next);
+    let k = if total_proportional_area > Spixels::ZERO {
+        (target_area / total_proportional_area).get().sqrt()
+    } else {
+        0.0
+    };
+    let mut packed_radii: Vec<Fpixels> = proportional_radii
+        .iter()
+        .map(|radius| *radius * Relative::new(k))
+        .collect();
+    if max_abs == 0.0 || total_proportional_area <= Spixels::ZERO {
+        // All-zero fallback: equal radius so total packed area is preserved.
+        let n = ordered.len().max(1) as f64;
+        let equal = Fpixels::sqrt_area(target_area / Relative::new(n * std::f64::consts::PI));
+        for radius in &mut packed_radii {
+            *radius = equal;
+        }
+    }
+
     // If any font is already below MIN_DENSE_FONT_SIZE after initial
     // proportional scaling, skip the packing loop and fall back to dense
     // layout (all tags placed with minimum font).
@@ -310,7 +335,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         // Dense fallback: use minimum font for all tags.
         let geometries: Vec<_> = ordered
             .iter()
-            .zip(&proportional_radii)
+            .zip(&packed_radii)
             .map(|(value, radius)| {
                 let mut geometry =
                     tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
@@ -335,7 +360,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
                 let cy = height.to_fpixels() / Relative::new(2.0);
                 let geometries: Vec<_> = ordered
                     .iter()
-                    .zip(&proportional_radii)
+                    .zip(&packed_radii)
                     .map(|(value, radius)| {
                         let mut geometry =
                             tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
@@ -355,7 +380,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
             let geometries: Vec<_> = ordered
                 .iter()
                 .zip(&value_fonts)
-                .zip(&proportional_radii)
+                .zip(&packed_radii)
                 .map(|((value, font), radius)| {
                     let mut geometry = tag_geometry(value, *font, width, PX_PER_PT_AT_SCALE_1);
                     geometry.perimeter_radius = *radius;
@@ -395,7 +420,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
                 break (targets, geometries);
             }
             // Scale all radii down uniformly and retry.
-            for radius in proportional_radii.iter_mut() {
+            for radius in packed_radii.iter_mut() {
                 *radius = *radius * Relative::new(0.88);
             }
             for font in &mut value_fonts {
