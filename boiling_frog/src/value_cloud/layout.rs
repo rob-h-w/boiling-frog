@@ -277,27 +277,28 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
         })
         .collect();
 
-    // Compute total value for proportional area distribution.
-    let total_value: f64 = ordered.iter().map(|v| v.value).sum();
-    let target_area = available_area * CIRCLE_AREA_UTILIZATION;
-
-    // Compute base proportional radii: each particle gets
-    // area = (value / total_value) × target_area,
-    // radius = sqrt(area / π). Fall back to an even split when the total
-    // is not finite or not positive (e.g. all-zero or negative values),
-    // and clamp each fraction to [0, 1] so negative values contribute no area.
-    let even_share = 1.0 / ordered.len().max(1) as f64;
-    let mut proportional_radii: Vec<Fpixels> = ordered
+    // Calibrate the fixed font size P and measure geometry radii at P.
+    let panel_area = width.to_fpixels() * height.to_fpixels();
+    let calibration_font = calibration_font_size(values, panel_area);
+    let geometry_radii: Vec<Fpixels> = ordered
         .iter()
         .map(|value| {
-            let fraction = if total_value.is_finite() && total_value > 0.0 {
-                (value.value / total_value).clamp(0.0, 1.0)
+            tag_geometry(value, calibration_font, width, CALIBRATION_PX_PER_PT).perimeter_radius
+        })
+        .collect();
+
+    // Proportional factor fᵢ = |valueᵢ|² / max(|values|)² ∈ [0, 1].
+    // For the all-zero case this factor is not used (Step 3 fallback handles it).
+    let max_abs = ordered.iter().map(|v| v.value.abs()).fold(0.0, f64::max);
+    let mut proportional_radii: Vec<Fpixels> = ordered
+        .iter()
+        .zip(&geometry_radii)
+        .map(|(value, radius)| {
+            if max_abs > 0.0 {
+                *radius * Relative::new((value.value.abs() / max_abs).powi(2))
             } else {
-                even_share
-            };
-            let particle_area = fraction * target_area.get();
-            // radius = sqrt(area / π)
-            Fpixels::sqrt_area(Spixels::new(particle_area / std::f64::consts::PI))
+                *radius
+            }
         })
         .collect();
 
