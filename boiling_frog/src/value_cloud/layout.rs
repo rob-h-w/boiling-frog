@@ -678,3 +678,204 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod constant_area_tests {
+    use super::*;
+
+    fn panel_area() -> f64 {
+        (CLOUD_WIDTH.to_fpixels() * CLOUD_HEIGHT.to_fpixels()).get()
+    }
+
+    fn expected_target() -> f64 {
+        // Panel area x CIRCLE_AREA_UTILIZATION (a constant fraction).
+        panel_area() * 0.9
+    }
+
+    #[test]
+    fn total_packed_area_matches_utilization_constant() {
+        let cases: Vec<Vec<CloudValue>> = vec![
+            vec![CloudValue {
+                label: "single".to_string(),
+                value: 10.0,
+                units: "°C".to_string(),
+            }],
+            (0..10)
+                .map(|i| CloudValue {
+                    label: format!("sensor {i}"),
+                    value: 20.0 + i as f64 * 8.0,
+                    units: "°C".to_string(),
+                })
+                .collect(),
+            vec![
+                CloudValue {
+                    label: "a".to_string(),
+                    value: 50.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "b".to_string(),
+                    value: 50.0,
+                    units: "°C".to_string(),
+                },
+            ],
+            vec![
+                CloudValue {
+                    label: "low".to_string(),
+                    value: 0.01,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "high".to_string(),
+                    value: 100.0,
+                    units: "°C".to_string(),
+                },
+            ],
+            vec![
+                CloudValue {
+                    label: "zero".to_string(),
+                    value: 0.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "zero2".to_string(),
+                    value: 0.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "zero3".to_string(),
+                    value: 0.0,
+                    units: "°C".to_string(),
+                },
+            ],
+            vec![
+                CloudValue {
+                    label: "zero".to_string(),
+                    value: 0.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "low".to_string(),
+                    value: 5.0,
+                    units: "°C".to_string(),
+                },
+                CloudValue {
+                    label: "high".to_string(),
+                    value: 50.0,
+                    units: "°C".to_string(),
+                },
+            ],
+        ];
+        for case in cases {
+            let tags = layout_cloud(&case, CLOUD_WIDTH, CLOUD_HEIGHT);
+            let total = total_particle_area(&tags).get();
+            let target = expected_target();
+            assert!(
+                (total - target).abs() < 1.0,
+                "total packed area {total:.1} != {target:.1}"
+            );
+        }
+    }
+
+    #[test]
+    fn packed_radii_are_non_overlapping() {
+        let values: Vec<CloudValue> = (0..8)
+            .map(|i| CloudValue {
+                label: format!("sensor {i}"),
+                value: 30.0 + i as f64 * 9.0,
+                units: "°C".to_string(),
+            })
+            .collect();
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        for (index, tag) in tags.iter().enumerate() {
+            for other in tags.iter().skip(index + 1) {
+                let cx = tag.x + tag.width * Relative::new(0.5);
+                let cy = tag.y + tag.height * Relative::new(0.5);
+                let ox = other.x + other.width * Relative::new(0.5);
+                let oy = other.y + other.height * Relative::new(0.5);
+                let distance = (cx - ox).hypot(cy - oy);
+                let minimum = tag.perimeter_radius + other.perimeter_radius - Fpixels::new(1.0);
+                assert!(
+                    distance >= minimum,
+                    "overlap: {} and {}, distance={distance:.1}",
+                    tag.name_text,
+                    other.name_text
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn constant_scale_never_exceeds_one() {
+        let values: Vec<CloudValue> = (0..12)
+            .map(|i| CloudValue {
+                label: format!("sensor {i}"),
+                value: 20.0 + i as f64 * 7.0,
+                units: "°C".to_string(),
+            })
+            .collect();
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        for tag in &tags {
+            assert!(
+                tag.scale <= Relative::new(1.0),
+                "scale {} for {}",
+                tag.scale,
+                tag.name_text
+            );
+        }
+    }
+
+    #[test]
+    fn zero_value_particle_renders_zero_radius() {
+        let values: Vec<CloudValue> = vec![
+            CloudValue {
+                label: "zero".to_string(),
+                value: 0.0,
+                units: "°C".to_string(),
+            },
+            CloudValue {
+                label: "low".to_string(),
+                value: 5.0,
+                units: "°C".to_string(),
+            },
+            CloudValue {
+                label: "high".to_string(),
+                value: 50.0,
+                units: "°C".to_string(),
+            },
+        ];
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        let zero = tags.iter().find(|t| t.name_text == "zero").unwrap();
+        assert_eq!(
+            zero.perimeter_radius.get(),
+            0.0,
+            "zero-value particle must have 0 packed radius"
+        );
+    }
+
+    #[test]
+    fn all_zero_values_get_equal_radius_invariant_holds() {
+        let values: Vec<CloudValue> = (0..6)
+            .map(|i| CloudValue {
+                label: format!("sensor {i}"),
+                value: 0.0,
+                units: "°C".to_string(),
+            })
+            .collect();
+        let tags = layout_cloud(&values, CLOUD_WIDTH, CLOUD_HEIGHT);
+        let radius = tags[0].perimeter_radius;
+        for tag in &tags {
+            assert!(
+                (tag.perimeter_radius - radius).abs() < Fpixels::new(0.01),
+                "equal-radius fallback broken"
+            );
+        }
+        let total = tags
+            .iter()
+            .map(|tag| {
+                Relative::new(std::f64::consts::PI) * tag.perimeter_radius * tag.perimeter_radius
+            })
+            .fold(Spixels::ZERO, |area, next| area + next);
+        assert!((total.get() - expected_target()).abs() < 1.0);
+    }
+}
