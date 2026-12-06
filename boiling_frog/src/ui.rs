@@ -115,7 +115,11 @@ fn performance_values(mut values: Vec<CloudValue>, tick: u64) -> Vec<CloudValue>
     // Reverse every four updates (2 s): alternating every update would be
     // flattened to a constant by the value smoother's 2 s moving average and
     // the animation would stop.
-    let direction = if (tick / 4) % 2 == 0 { 1.0 } else { -1.0 };
+    let direction = if (tick / 4).is_multiple_of(2) {
+        1.0
+    } else {
+        -1.0
+    };
     for (index, value) in values.iter_mut().enumerate() {
         value.value += direction * (index + 1) as f64;
     }

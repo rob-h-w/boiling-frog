@@ -19,6 +19,8 @@ typed! { CIRCLE_AREA_UTILIZATION: Relative = 0.9 }
 typed! { pub(super) NAME_FONT_RATIO: Relative = 0.55 }
 typed! { AVG_CHAR_WIDTH_EM: Relative = 0.58 }
 typed! { PX_PER_PT_AT_SCALE_1: Relative = 1.0 }
+/// Calibration pixel scale: 1 pt = R px at the calibration font size (R > 1).
+const CALIBRATION_PX_PER_PT: Relative = Relative::new(2.0);
 
 /// Text is wrapped once at this fixed reference size, so the line breaks of
 /// a particle's name never change as its font size animates. Since all text
@@ -148,7 +150,12 @@ pub(super) fn format_value(value: f64, units: &str) -> String {
     }
 }
 
-fn tag_geometry(value: &CloudValue, value_font: Points, width: Pixels) -> TagGeometry {
+fn tag_geometry(
+    value: &CloudValue,
+    value_font: Points,
+    width: Pixels,
+    px_per_pt: Relative,
+) -> TagGeometry {
     let name_font_points = value_font * NAME_FONT_RATIO;
     let name_font_size = name_font_points;
     let value_font_size = value_font;
@@ -157,8 +164,8 @@ fn tag_geometry(value: &CloudValue, value_font: Points, width: Pixels) -> TagGeo
         width.to_fpixels() - Relative::new(2.0) * PANEL_PADDING * MIN_CLOUD_DIMENSION;
     let name_text = wrap_name(&value.label, max_text_width);
     let name_line_count = name_text.lines().count().max(1);
-    let name_font_pixels = name_font_size.to_fpixels(PX_PER_PT_AT_SCALE_1);
-    let value_font_pixels = value_font_size.to_fpixels(PX_PER_PT_AT_SCALE_1);
+    let name_font_pixels = name_font_size.to_fpixels(px_per_pt);
+    let value_font_pixels = value_font_size.to_fpixels(px_per_pt);
     let name_width = name_text
         .lines()
         .map(|line| {
@@ -187,6 +194,45 @@ fn tag_geometry(value: &CloudValue, value_font: Points, width: Pixels) -> TagGeo
         height,
         perimeter_radius,
     }
+}
+
+/// Compute the circular perimeter area of a particle geometry at `font_size`.
+fn geometry_area(
+    value: &CloudValue,
+    font_size: Points,
+    width: Pixels,
+    px_per_pt: Relative,
+) -> Spixels {
+    let geometry = tag_geometry(value, font_size, width, px_per_pt);
+    (geometry.perimeter_radius * geometry.perimeter_radius) * Relative::new(std::f64::consts::PI)
+}
+
+/// Calibrate the fixed font size `P` (1 pt = `CALIBRATION_PX_PER_PT` px, R > 1)
+/// such that, when all particles are geometry-rendered at `P`, the particle with
+/// the smallest geometry area has area >= `CIRCLE_AREA_UTILIZATION` x panel area.
+fn calibration_font_size(values: &[CloudValue], panel_area: Spixels) -> Points {
+    if values.is_empty() {
+        return MIN_FONT_SIZE;
+    }
+    let target = panel_area * CIRCLE_AREA_UTILIZATION;
+    let mut lo = MIN_FONT_SIZE;
+    let mut hi = Points::new(400.0);
+    // Smallest geometry area grows monotonically with P; find the minimal P.
+    for _ in 0..40 {
+        let mid = lo + (hi - lo) * Relative::new(0.5);
+        let min_area = values
+            .iter()
+            .map(|value| geometry_area(value, mid, CLOUD_WIDTH, CALIBRATION_PX_PER_PT))
+            .fold(Spixels::new(f64::INFINITY), |area, next| {
+                Spixels::new(area.get().min(next.get()))
+            });
+        if min_area >= target {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    (lo + (hi - lo) * Relative::new(0.5)).max(MIN_FONT_SIZE)
 }
 
 pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec<PlacedTag> {
@@ -265,7 +311,8 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
             .iter()
             .zip(&proportional_radii)
             .map(|(value, radius)| {
-                let mut geometry = tag_geometry(value, MIN_DENSE_FONT_SIZE, width);
+                let mut geometry =
+                    tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
                 geometry.perimeter_radius = *radius;
                 geometry
             })
@@ -289,7 +336,8 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
                     .iter()
                     .zip(&proportional_radii)
                     .map(|(value, radius)| {
-                        let mut geometry = tag_geometry(value, MIN_DENSE_FONT_SIZE, width);
+                        let mut geometry =
+                            tag_geometry(value, MIN_DENSE_FONT_SIZE, width, PX_PER_PT_AT_SCALE_1);
                         geometry.perimeter_radius = *radius;
                         geometry
                     })
@@ -308,7 +356,7 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
                 .zip(&value_fonts)
                 .zip(&proportional_radii)
                 .map(|((value, font), radius)| {
-                    let mut geometry = tag_geometry(value, *font, width);
+                    let mut geometry = tag_geometry(value, *font, width, PX_PER_PT_AT_SCALE_1);
                     geometry.perimeter_radius = *radius;
                     geometry
                 })
@@ -407,7 +455,12 @@ mod tests {
 
     #[test]
     fn tag_perimeter_padding_is_reduced_by_fifteen_percent() {
-        let geometry = tag_geometry(&value("sensor", 50.0), Points::new(20.0), Pixels::new(360));
+        let geometry = tag_geometry(
+            &value("sensor", 50.0),
+            Points::new(20.0),
+            Pixels::new(360),
+            PX_PER_PT_AT_SCALE_1,
+        );
         let geometric_radius = Fpixels::sqrt_area(
             (geometry.width * geometry.width + geometry.height * geometry.height)
                 * Relative::new(0.25),
@@ -418,7 +471,12 @@ mod tests {
 
     #[test]
     fn temperature_interpolation_is_visible_to_one_decimal_place() {
-        let geometry = tag_geometry(&value("sensor", 40.1), Points::new(20.0), CLOUD_WIDTH);
+        let geometry = tag_geometry(
+            &value("sensor", 40.1),
+            Points::new(20.0),
+            CLOUD_WIDTH,
+            PX_PER_PT_AT_SCALE_1,
+        );
         assert_eq!(geometry.value_text, "40.1°C");
     }
 
