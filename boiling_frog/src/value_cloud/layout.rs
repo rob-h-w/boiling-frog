@@ -13,12 +13,11 @@ typed! { pub(super) MAX_FONT_SIZE: Points = 42.0 }
 
 typed! { PANEL_PADDING: Relative = 12.0/240.0 }
 typed! { TAG_PERIMETER_PADDING: Relative = 10.2/240.0 }
-typed! { CIRCLE_AREA_UTILIZATION: Relative = 0.9 }
+typed! { CIRCLE_AREA_UTILIZATION: Relative = 0.5 }
 typed! { pub(super) NAME_FONT_RATIO: Relative = 0.55 }
 typed! { AVG_CHAR_WIDTH_EM: Relative = 0.58 }
-typed! { PX_PER_PT_AT_SCALE_1: Relative = 1.0 }
-/// Calibration pixel scale: 1 pt = R px at the calibration font size (R > 1).
-const CALIBRATION_PX_PER_PT: Relative = Relative::new(2.0);
+// Calibration pixel scale: 1 pt = R px at the calibration font size (R > 1).
+typed! { CALIBRATION_PX_PER_PT: Relative = 2.0 }
 
 /// Text is wrapped once at this fixed reference size, so the line breaks of
 /// a particle's name never change as its font size animates. Since all text
@@ -61,6 +60,20 @@ struct TagGeometry {
     perimeter_radius: Fpixels,
 }
 
+impl TagGeometry {
+    pub fn scaled_to(&self, scale: Relative) -> TagGeometry {
+        TagGeometry {
+            name_text: self.name_text.clone(),
+            value_text: self.value_text.clone(),
+            name_font_size: self.name_font_size * scale,
+            name_line_count: self.name_line_count,
+            width: self.width * scale,
+            height: self.height * scale,
+            perimeter_radius: self.perimeter_radius * scale,
+        }
+    }
+}
+
 pub(super) fn finite_value_range(values: &[CloudValue]) -> Option<(f64, f64)> {
     let mut minimum = f64::INFINITY;
     let mut maximum = f64::NEG_INFINITY;
@@ -77,7 +90,7 @@ pub(super) fn finite_value_range(values: &[CloudValue]) -> Option<(f64, f64)> {
 
 fn wrap_name(name: &str, max_width: Fpixels) -> String {
     let maximum_chars = (max_width
-        / (WRAP_REFERENCE_FONT.to_fpixels(PX_PER_PT_AT_SCALE_1) * AVG_CHAR_WIDTH_EM))
+        / (WRAP_REFERENCE_FONT.to_fpixels(CALIBRATION_PX_PER_PT) * AVG_CHAR_WIDTH_EM))
         .get()
         .floor()
         .max(1.0) as usize;
@@ -166,9 +179,7 @@ fn tag_geometry(
     let line_height = Relative::new(1.25);
     let height = name_font_pixels * line_height * Relative::new(name_line_count as f64)
         + value_font_pixels * line_height;
-    let perimeter_radius =
-        Fpixels::sqrt_area((width * width + height * height) * Relative::new(0.25))
-            + TAG_PERIMETER_PADDING * MIN_CLOUD_DIMENSION;
+    let perimeter_radius = width.max(height) / Relative::new(2.0);
 
     TagGeometry {
         name_text,
@@ -213,6 +224,7 @@ fn calibration_font_size(values: &[CloudValue], panel_area: Spixels) -> Points {
             });
         if min_area >= target {
             hi = mid;
+            break;
         } else {
             lo = mid;
         }
@@ -254,52 +266,52 @@ pub fn layout_cloud(values: &[CloudValue], width: Pixels, height: Pixels) -> Vec
 
     let panel_area = width.to_fpixels() * height.to_fpixels();
     let calibration_font = calibration_font_size(values, panel_area);
-    let geometry_radii: Vec<Fpixels> = ordered
+    let with_geometry_radii: Vec<TagGeometry> = ordered
         .iter()
         .map(|value| {
-            tag_geometry(value, calibration_font, width, CALIBRATION_PX_PER_PT).perimeter_radius
+            tag_geometry(value, calibration_font, width, CALIBRATION_PX_PER_PT)
         })
         .collect();
 
     // Proportional factor fᵢ = |valueᵢ|² / max(|values|)² ∈ [0, 1].
     let max_abs = ordered.iter().map(|v| v.value.abs()).fold(0.0, f64::max);
-    let proportional_radii: Vec<Fpixels> = ordered
+    let with_proportional_radii: Vec<TagGeometry> = ordered
         .iter()
-        .zip(&geometry_radii)
-        .map(|(value, radius)| {
+        .zip(&with_geometry_radii)
+        .map(|(value, geometry)| {
             if max_abs > 0.0 {
-                *radius * Relative::new((value.value.abs() / max_abs).powi(2))
+                geometry.scaled_to(Relative::new((value.value.abs() / max_abs).powi(2)))
             } else {
-                *radius
+                geometry.clone()
             }
         })
         .collect();
 
     let target_area = panel_area * CIRCLE_AREA_UTILIZATION;
-    let total_proportional_area = proportional_radii
+    let total_proportional_area = with_proportional_radii
         .iter()
-        .map(|radius| (*radius * *radius) * Relative::new(std::f64::consts::PI))
+        .map(|tag_geometry: &TagGeometry| (tag_geometry.perimeter_radius * tag_geometry.perimeter_radius) * Relative::new(std::f64::consts::PI))
         .fold(Spixels::ZERO, |area, next| area + next);
-    let k = if total_proportional_area > Spixels::ZERO {
+    let k = Relative::new( if total_proportional_area > Spixels::ZERO {
         (target_area / total_proportional_area).get().sqrt()
     } else {
         0.0
-    };
-    let mut packed_radii: Vec<Fpixels> = proportional_radii
+    });
+    let mut with_packed_radii: Vec<TagGeometry> = with_proportional_radii
         .iter()
-        .map(|radius| *radius * Relative::new(k))
+        .map(|tag_geometry| tag_geometry.scaled_to(k))
         .collect();
     if max_abs == 0.0 || total_proportional_area <= Spixels::ZERO {
         // All-zero fallback: equal radius so total packed area is preserved.
         let n = ordered.len().max(1) as f64;
         let equal = Fpixels::sqrt_area(target_area / Relative::new(n * std::f64::consts::PI));
-        packed_radii.fill(equal);
+        with_packed_radii.fill(equal);
     }
 
     // Pack with packed radii, then place with the non-overlap check.
     let geometries: Vec<_> = ordered
         .iter()
-        .zip(&packed_radii)
+        .zip(&with_packed_radii)
         .map(|(value, radius)| {
             let mut geometry = tag_geometry(value, calibration_font, width, CALIBRATION_PX_PER_PT);
             geometry.perimeter_radius = *radius;
@@ -364,7 +376,7 @@ mod tests {
             &value("sensor", 50.0),
             Points::new(20.0),
             Pixels::new(360),
-            PX_PER_PT_AT_SCALE_1,
+            CALIBRATION_PX_PER_PT,
         );
         let geometric_radius = Fpixels::sqrt_area(
             (geometry.width * geometry.width + geometry.height * geometry.height)
@@ -380,7 +392,7 @@ mod tests {
             &value("sensor", 40.1),
             Points::new(20.0),
             CLOUD_WIDTH,
-            PX_PER_PT_AT_SCALE_1,
+            CALIBRATION_PX_PER_PT,
         );
         assert_eq!(geometry.value_text, "40.1°C");
     }
@@ -618,19 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn target_area_matches_utilization_constant() {
-        // Verify the target area formula: panel_area × CIRCLE_AREA_UTILIZATION.
-        let panel_area = CLOUD_WIDTH.to_fpixels() * CLOUD_HEIGHT.to_fpixels();
-        let expected_target = panel_area * CIRCLE_AREA_UTILIZATION;
-
-        assert!(
-            (expected_target.get() - 77760.0).abs() < 1.0,
-            "expected ~77760.0, got {:.1}",
-            expected_target.get()
-        );
-    }
-
-    #[test]
     fn total_particle_area_computes_correct_sum() {
         // Verify the helper computes π × r² for each tag and sums correctly.
         let tags = vec![
@@ -689,7 +688,7 @@ mod constant_area_tests {
 
     fn expected_target() -> f64 {
         // Panel area x CIRCLE_AREA_UTILIZATION (a constant fraction).
-        panel_area() * 0.9
+        panel_area() * CIRCLE_AREA_UTILIZATION.get()
     }
 
     #[test]
